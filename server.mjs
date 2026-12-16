@@ -3,14 +3,40 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { token, slugify } from "./lib/ids.mjs";
 import {
+  consumeOAuthCode,
+  consumeOutboundOAuthState,
   createAccount,
+  createOAuthCode,
+  getOAuthClient,
+  issueOAuthTokens,
+  listOAuthTokens,
   loginAccount,
   publicAccount,
+  publicConnector,
+  refreshOAuthTokens,
+  registerOAuthClient,
   requireAdmin,
   requireMcp,
+  revokeOAuthToken,
+  revokeOAuthTokenById,
   saveAccount,
+  saveOutboundOAuthState,
   storageMode,
+  updateConnectorOAuth,
+  verifyOAuthAccessToken,
 } from "./lib/store.mjs";
+import {
+  ALLOWED_TTLS,
+  OAUTH_SCOPES,
+  discoverOAuthMetadata,
+  exchangeAuthorizationCode,
+  generatePkcePair,
+  isValidRedirectUri,
+  randomToken,
+  registerDynamicClient,
+  sanitizeScopes,
+  verifyPkceS256,
+} from "./lib/oauth.mjs";
 import {
   aggregateTools,
   dispatchTool,
@@ -68,6 +94,10 @@ async function readBody(req) {
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf8");
   if (!raw) return {};
+  const ct = String(req.headers["content-type"] || "").toLowerCase();
+  if (ct.includes("application/x-www-form-urlencoded")) {
+    return Object.fromEntries(new URLSearchParams(raw).entries());
+  }
   return JSON.parse(raw);
 }
 
@@ -95,15 +125,22 @@ function normalizeConnector(input, existing) {
   if (!/^https?:\/\//i.test(url)) throw httpError(400, "URL http:// yoki https:// bilan boshlanishi kerak");
   const name = String(input.name || existing?.name || "MCP").trim();
   const prefix = slugify(input.prefix || existing?.prefix || name);
-  // Tahrirda maydonni bo'sh qoldirib tozalash mumkin (undefined = o'zgartirilmaydi).
   const pick = (key) => (input[key] !== undefined ? String(input[key] ?? "").trim() : String(existing?.[key] || ""));
+  const authHeader = pick("authHeader");
+  const authValue = pick("authValue");
+  let authType = String(input.authType ?? existing?.authType ?? "").trim().toLowerCase();
+  if (!["none", "header", "oauth"].includes(authType)) {
+    authType = existing?.oauth?.accessToken ? "oauth" : (authHeader && authValue ? "header" : "none");
+  }
   return {
     id: existing?.id || token(6),
     name,
     prefix,
     url,
-    authHeader: pick("authHeader"),
-    authValue: pick("authValue"),
+    authType,
+    authHeader: authType === "oauth" ? "" : authHeader,
+    authValue: authType === "oauth" ? "" : authValue,
+    ...(existing?.oauth && authType === "oauth" ? { oauth: existing.oauth } : {}),
     enabled: input.enabled === undefined ? existing?.enabled ?? true : Boolean(input.enabled),
     toolOverrides: existing?.toolOverrides || {},
     createdAt: existing?.createdAt || new Date().toISOString(),
@@ -278,8 +315,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Haqiqiy public origin (Render/Vercel proxy orqali)
-    const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
     const host = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost").split(",")[0].trim();
+    const defaultProto = /^(127\.0\.0\.1|localhost)(:|$)/.test(host) ? "http" : "https";
+    const proto = String(req.headers["x-forwarded-proto"] || defaultProto).split(",")[0].trim();
     const origin = `${proto}://${host}`;
     const url = new URL(req.url, origin);
     const p = url.pathname;
@@ -297,14 +335,13 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, name: "mcp-hub", storage: storageMode() });
     }
 
-    // --- Minimal OAuth shim (Claude.ai custom connector uchun) ---
-    // Haqiqiy login yo'q: URL dagi ?k= kaliti asosiy himoya.
-
-    if (req.method === "GET" && (p === "/.well-known/oauth-protected-resource" || p.startsWith("/.well-known/oauth-protected-resource"))) {
+    // --- Real OAuth 2.1 + PKCE Server ---
+    if (req.method === "GET" && (p === "/.well-known/oauth-protected-resource" || p.startsWith("/.well-known/oauth-protected-resource/"))) {
+      const resourcePath = p.slice("/.well-known/oauth-protected-resource".length) || "/mcp";
       return send(res, 200, {
-        resource: origin,
+        resource: `${origin}${resourcePath}`,
         authorization_servers: [origin],
-        scopes_supported: ["mcp"],
+        scopes_supported: OAUTH_SCOPES,
         bearer_methods_supported: ["header"],
       });
     }
@@ -313,51 +350,180 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         issuer: origin,
         authorization_endpoint: `${origin}/oauth/authorize`,
-        token_endpoint: `${origin}/oauth/token`,
-        registration_endpoint: `${origin}/oauth/register`,
+        token_endpoint: `${origin}/api/oauth/token`,
+        registration_endpoint: `${origin}/api/oauth/register`,
+        revocation_endpoint: `${origin}/api/oauth/revoke`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
-        code_challenge_methods_supported: ["S256", "plain"],
-        token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-        scopes_supported: ["mcp"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        scopes_supported: OAUTH_SCOPES,
       });
     }
 
-    if (req.method === "POST" && p === "/oauth/register") {
-      const body = await readBody(req).catch(() => ({}));
-      const clientId = "mcp-hub-public-client";
-      return send(res, 201, {
-        client_id: clientId,
-        client_id_issued_at: Math.floor(Date.now() / 1000),
-        client_secret_expires_at: 0,
-        redirect_uris: body.redirect_uris || ["https://claude.ai/api/mcp/auth_callback"],
-        grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
-        token_endpoint_auth_method: "none",
-        client_name: body.client_name || "Claude",
-      });
+    if (req.method === "POST" && (p === "/api/oauth/register" || p === "/oauth/register")) {
+      const body = await readBody(req).catch(() => null);
+      if (!body || typeof body !== "object") {
+        return send(res, 400, { error: "invalid_client_metadata", error_description: "JSON kerak" });
+      }
+      const clientName = String(body.client_name || "").trim();
+      if (!clientName || clientName.length > 120) {
+        return send(res, 400, { error: "invalid_client_metadata", error_description: "client_name 1..120 belgi bo'lishi kerak" });
+      }
+      const rawUris = body.redirect_uris;
+      if (!Array.isArray(rawUris) || rawUris.length === 0 || rawUris.length > 10 || !rawUris.every(isValidRedirectUri)) {
+        return send(res, 400, { error: "invalid_redirect_uri", error_description: "redirect_uris noto'g'ri" });
+      }
+      const authMethod = body.token_endpoint_auth_method === "client_secret_post" ? "client_secret_post" : "none";
+      const created = await registerOAuthClient({ clientName, redirectUris: rawUris, tokenEndpointAuthMethod: authMethod });
+      return send(res, 201, created);
+    }
+
+    if (req.method === "GET" && p === "/api/oauth/client") {
+      const clientId = url.searchParams.get("client_id")?.trim() || "";
+      const redirectUri = url.searchParams.get("redirect_uri")?.trim() || "";
+      if (!clientId || !redirectUri) {
+        return send(res, 400, { valid: false, error: "invalid_request", error_description: "client_id yoki redirect_uri yetishmayapti" });
+      }
+      const client = await getOAuthClient(clientId);
+      if (!client) {
+        return send(res, 400, { valid: false, error: "invalid_client", error_description: "Noma'lum OAuth client" });
+      }
+      if (!client.redirectUris.includes(redirectUri)) {
+        return send(res, 400, { valid: false, error: "invalid_redirect_uri", error_description: "redirect_uri ro'yxatdan o'tmagan" });
+      }
+      return send(res, 200, { valid: true, client_id: client.clientId, client_name: client.clientName });
     }
 
     if (req.method === "GET" && p === "/oauth/authorize") {
-      const redirectUri = url.searchParams.get("redirect_uri") || "https://claude.ai/api/mcp/auth_callback";
-      const state = url.searchParams.get("state") || "";
-      const code = "hub_ok_" + token(12);
-      const sep = redirectUri.includes("?") ? "&" : "?";
-      const loc = `${redirectUri}${sep}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
-      res.writeHead(302, { Location: loc, "Access-Control-Allow-Origin": "*" });
-      return res.end();
+      return staticFile(res, "authorize.html");
     }
 
-    if (req.method === "POST" && p === "/oauth/token") {
-      // Dummy token — asosiy himoya URL dagi k= kaliti
-      return send(res, 200, {
-        access_token: "hub_token_" + token(16),
-        token_type: "Bearer",
-        expires_in: 3600 * 24 * 365,
-        scope: "mcp",
+    if (req.method === "POST" && p === "/api/oauth/authorize-approve") {
+      const body = await readBody(req).catch(() => null);
+      if (!body) return send(res, 400, { error: "invalid_request" });
+      let account;
+      try {
+        account = await loginAccount({ username: body.username, password: body.password });
+      } catch (err) {
+        return send(res, 401, { error: "access_denied", error_description: err.message });
+      }
+      const clientId = String(body.client_id || "").trim();
+      const redirectUri = String(body.redirect_uri || "").trim();
+      const codeChallenge = String(body.code_challenge || "").trim();
+      const codeChallengeMethod = String(body.code_challenge_method || "S256").trim();
+      const ttlSeconds = Number(body.ttl_seconds || 86400);
+      if (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
+        return send(res, 400, { error: "invalid_request", error_description: "PKCE S256 majburiy" });
+      }
+      if (!ALLOWED_TTLS.has(ttlSeconds)) {
+        return send(res, 400, { error: "invalid_request", error_description: "Noto'g'ri TTL" });
+      }
+      const client = await getOAuthClient(clientId);
+      if (!client || !client.redirectUris.includes(redirectUri)) {
+        return send(res, 400, { error: "invalid_client", error_description: "Client yoki redirect_uri noto'g'ri" });
+      }
+      const scopes = sanitizeScopes(body.scope);
+      const code = await createOAuthCode({
+        clientId,
+        accountId: account.accountId,
+        redirectUri,
+        codeChallenge,
+        scopes,
+        ttlSeconds,
       });
+      return send(res, 200, { code });
     }
-    // --- OAuth shim tugadi ---
+
+    if (req.method === "POST" && (p === "/api/oauth/token" || p === "/oauth/token")) {
+      const body = await readBody(req).catch(() => null);
+      if (!body || typeof body !== "object") {
+        return send(res, 400, { error: "invalid_request" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+      }
+      const grantType = String(body.grant_type || "");
+      if (grantType === "authorization_code") {
+        const code = String(body.code || "").trim();
+        const redirectUri = String(body.redirect_uri || "").trim();
+        const clientId = String(body.client_id || "").trim();
+        const codeVerifier = String(body.code_verifier || "").trim();
+        if (!code || !redirectUri || !clientId || !codeVerifier) {
+          return send(res, 400, { error: "invalid_request", error_description: "Majburiy parametrlar yetishmayapti" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        const codeRec = await consumeOAuthCode(code);
+        if (!codeRec) {
+          return send(res, 400, { error: "invalid_grant", error_description: "Code eskirgan yoki ishlatilgan" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        if (codeRec.clientId !== clientId || codeRec.redirectUri !== redirectUri) {
+          return send(res, 400, { error: "invalid_grant", error_description: "client_id yoki redirect_uri mos kelmadi" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        if (!verifyPkceS256(codeVerifier, codeRec.codeChallenge)) {
+          return send(res, 400, { error: "invalid_grant", error_description: "PKCE code_verifier noto'g'ri" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        const tokens = await issueOAuthTokens({
+          clientId,
+          accountId: codeRec.accountId,
+          scopes: codeRec.scopes,
+          ttlSeconds: codeRec.ttlSeconds,
+        });
+        return send(res, 200, tokens, { "Cache-Control": "no-store", Pragma: "no-cache" });
+      }
+      if (grantType === "refresh_token") {
+        const refreshToken = String(body.refresh_token || "").trim();
+        if (!refreshToken) {
+          return send(res, 400, { error: "invalid_request", error_description: "refresh_token kerak" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        const tokens = await refreshOAuthTokens(refreshToken);
+        if (!tokens) {
+          return send(res, 400, { error: "invalid_grant", error_description: "refresh_token yaroqsiz yoki bekor qilingan" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        }
+        return send(res, 200, tokens, { "Cache-Control": "no-store", Pragma: "no-cache" });
+      }
+      return send(res, 400, { error: "unsupported_grant_type" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+    }
+
+    if (req.method === "POST" && (p === "/api/oauth/revoke" || p === "/oauth/revoke")) {
+      const body = await readBody(req).catch(() => ({}));
+      if (body?.token) await revokeOAuthToken(String(body.token));
+      return send(res, 200, { ok: true }, { "Cache-Control": "no-store" });
+    }
+
+    if (req.method === "GET" && p === "/api/oauth/connector-callback") {
+      const state = url.searchParams.get("state") || "";
+      const code = url.searchParams.get("code") || "";
+      const errParam = url.searchParams.get("error") || "";
+      const stateRec = await consumeOutboundOAuthState(state);
+      if (!stateRec) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end("<h1>OAuth state yaroqsiz yoki muddati tugagan</h1>");
+      }
+      if (errParam || !code) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end(`<h1>OAuth rad etildi: ${errParam || "code yo'q"}</h1>`);
+      }
+      const tokenRes = await exchangeAuthorizationCode(stateRec.tokenEndpoint, {
+        code,
+        redirectUri: stateRec.redirectUri,
+        clientId: stateRec.clientId,
+        clientSecret: stateRec.clientSecret || undefined,
+        codeVerifier: stateRec.codeVerifier,
+      });
+      const ttl = Number(tokenRes.expires_in) || 3600;
+      await updateConnectorOAuth(stateRec.accountId, stateRec.connectorId, {
+        clientId: stateRec.clientId,
+        clientSecret: stateRec.clientSecret || "",
+        issuer: stateRec.issuer || "",
+        authorizationEndpoint: stateRec.authorizationEndpoint,
+        tokenEndpoint: stateRec.tokenEndpoint,
+        registrationEndpoint: stateRec.registrationEndpoint || "",
+        accessToken: tokenRes.access_token,
+        refreshToken: tokenRes.refresh_token || "",
+        expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+        scope: tokenRes.scope || "mcp",
+      });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>OAuth muvaffaqiyatli ulandi!</h2><p>Bu oynani yopib MCP Hub dashboardiga qaytishingiz mumkin.</p><script>if(window.opener){window.opener.postMessage({type:"mcp-hub-oauth-connected",connectorId:${JSON.stringify(stateRec.connectorId)}},"*");}setTimeout(()=>window.close(),1200);</script></body></html>`);
+    }
+    // --- Real OAuth 2.1 tugadi ---
 
     // Ro'yxatdan o'tish
     if (req.method === "POST" && p === "/api/register") {
@@ -403,7 +569,7 @@ const server = http.createServer(async (req, res) => {
       }
       account.connectors.push(connector);
       await saveAccount(account);
-      return send(res, 201, connector);
+      return send(res, 201, publicConnector(connector));
     }
 
     // Connector tahrirlash / o'chirish
@@ -421,7 +587,7 @@ const server = http.createServer(async (req, res) => {
       }
       account.connectors = account.connectors.map((x) => (x.id === current.id ? next : x));
       await saveAccount(account);
-      return send(res, 200, next);
+      return send(res, 200, publicConnector(next));
     }
 
     if (m && req.method === "DELETE") {
@@ -442,7 +608,7 @@ const server = http.createServer(async (req, res) => {
       const connector = account.connectors.find((x) => x.id === m.id);
       if (!connector) return send(res, 404, { error: "Connector topilmadi" });
       try {
-        const result = await listBackendTools(connector, 20000);
+        const result = await listBackendTools(connector, 20000, { onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth) });
         return send(res, 200, {
           ok: true,
           serverInfo: result.serverInfo,
@@ -490,7 +656,7 @@ const server = http.createServer(async (req, res) => {
         let result = null;
         let warning = null;
         try {
-          result = await listBackendTools(connector, 15000);
+          result = await listBackendTools(connector, 15000, { onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth) });
           connector.toolsCache = result.tools;
           await saveAccount(account);
         } catch (err) {
@@ -580,10 +746,106 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, override: overrides[toolKey] || null });
     }
 
-    // MCP endpoint
+    // Outbound OAuth start for a connector
+    m = match(p, "/api/account/:accountId/connectors/:id/oauth/start");
+    if (m && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const pass = passwordFrom(req) || body?._password || body?.password;
+      const account = await requireAdmin(m.accountId, pass);
+      const connector = account.connectors.find((x) => x.id === m.id);
+      if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+
+      const meta = await discoverOAuthMetadata(connector.url);
+      const callbackUri = `${origin}/api/oauth/connector-callback`;
+      let clientId = connector.oauth?.clientId || "";
+      let clientSecret = connector.oauth?.clientSecret || "";
+      if (!clientId) {
+        if (!meta.authMeta.registration_endpoint) {
+          return send(res, 400, { error: "Upstream server Dynamic Client Registration (registration_endpoint) qo'llamaydi" });
+        }
+        const reg = await registerDynamicClient(meta.authMeta.registration_endpoint, {
+          clientName: `MCP Hub (${account.username})`,
+          redirectUri: callbackUri,
+        });
+        clientId = reg.client_id;
+        clientSecret = reg.client_secret || "";
+      }
+
+      const pkce = generatePkcePair();
+      const state = randomToken(24);
+      await saveOutboundOAuthState(state, {
+        accountId: account.accountId,
+        connectorId: connector.id,
+        redirectUri: callbackUri,
+        clientId,
+        clientSecret,
+        codeVerifier: pkce.codeVerifier,
+        issuer: meta.authMeta.issuer || meta.authServerOrigin,
+        authorizationEndpoint: meta.authMeta.authorization_endpoint,
+        tokenEndpoint: meta.authMeta.token_endpoint,
+        registrationEndpoint: meta.authMeta.registration_endpoint || "",
+      });
+
+      const authUrl = new URL(meta.authMeta.authorization_endpoint);
+      authUrl.searchParams.set("response_type", "code");
+      authUrl.searchParams.set("client_id", clientId);
+      authUrl.searchParams.set("redirect_uri", callbackUri);
+      authUrl.searchParams.set("code_challenge", pkce.codeChallenge);
+      authUrl.searchParams.set("code_challenge_method", "S256");
+      authUrl.searchParams.set("state", state);
+      const scopes = Array.isArray(meta.authMeta.scopes_supported) && meta.authMeta.scopes_supported.length
+        ? meta.authMeta.scopes_supported.join(" ")
+        : "mcp";
+      authUrl.searchParams.set("scope", scopes);
+
+      return send(res, 200, { authorizeUrl: authUrl.toString() });
+    }
+
+    // Inbound OAuth tokenlar ro'yxati / bekor qilish
+    m = match(p, "/api/account/:accountId/oauth-tokens");
+    if (m && (req.method === "GET" || req.method === "POST")) {
+      const body = await readBody(req).catch(() => ({}));
+      const pass = passwordFrom(req) || body?._password || body?.password;
+      const account = await requireAdmin(m.accountId, pass);
+      const tokens = await listOAuthTokens(account.accountId);
+      return send(res, 200, { tokens });
+    }
+
+    m = match(p, "/api/account/:accountId/oauth-tokens/:tokenId");
+    if (m && req.method === "DELETE") {
+      const body = await readBody(req).catch(() => ({}));
+      const pass = passwordFrom(req) || body?._password || body?.password;
+      const account = await requireAdmin(m.accountId, pass);
+      const ok = await revokeOAuthTokenById(account.accountId, m.tokenId);
+      if (!ok) return send(res, 404, { error: "Token topilmadi" });
+      return send(res, 200, { ok: true });
+    }
+
+    // MCP endpoint (OAuth 2.1 Bearer + optional ALLOW_LEGACY_MCP_TOKEN=true)
     m = match(p, "/mcp/:accountId") || match(p, "/api/mcp/:accountId");
     if (m) {
-      const account = await requireMcp(m.accountId, query(req).get("k") || bearer(req));
+      const bearerToken = bearer(req);
+      let account = null;
+      if (bearerToken) {
+        const verified = await verifyOAuthAccessToken(bearerToken, m.accountId);
+        if (verified) account = verified.account;
+      }
+      if (!account && process.env.ALLOW_LEGACY_MCP_TOKEN === "true") {
+        const legacyKey = query(req).get("k") || query(req).get("key") || bearerToken;
+        if (legacyKey) {
+          account = await requireMcp(m.accountId, legacyKey).catch(() => null);
+        }
+      }
+      if (!account) {
+        return send(
+          res,
+          401,
+          { error: "unauthorized", error_description: "OAuth 2.1 Bearer token talab qilinadi" },
+          {
+            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp/${m.accountId}"`,
+          }
+        );
+      }
       return handleMcp(req, res, account);
     }
 

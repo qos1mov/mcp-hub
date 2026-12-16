@@ -1,3 +1,24 @@
+
+window.addEventListener("message", (ev) => {
+  if (ev?.data?.type === "mcp-hub-oauth-connected") {
+    loadAccount().catch(() => {});
+  }
+});
+
+async function startConnectorOAuth(id) {
+  try {
+    const data = await authApi(`/api/account/${state.accountId}/connectors/${id}/oauth/start`, {
+      method: "POST",
+      body: "{}",
+    });
+    if (data?.authorizeUrl) {
+      window.open(data.authorizeUrl, "mcpHubOAuth", "width=520,height=720");
+    }
+  } catch (err) {
+    alert(err.message || "OAuth boshlashda xatolik");
+  }
+}
+
 /**
  * MCP Hub Frontend Application
  * Ultra-clean, modern, accessible design with zero emojis and pure inline SVG icons.
@@ -373,6 +394,7 @@ function renderDash() {
     const id = el.dataset.id;
     const connector = connectors.find(x => x.id === id);
     if (!connector) return;
+    el.querySelector("[data-act=oauth]").onclick = () => startConnectorOAuth(id);
     el.querySelector("[data-act=test]").onclick = () => testConnector(el, id);
     el.querySelector("[data-act=tools]").onclick = () => openToolsEditor(connector);
     el.querySelector("[data-act=edit]").onclick = () => openConnectorEditor(connector);
@@ -399,6 +421,7 @@ function connectorHtml(c) {
         <span>${escapeHtml(c.url)}</span>
       </div>
       <div class="connector-actions">
+        <button class="secondary" data-act="oauth" style="font-size:12px;padding:6px 13px">${c.oauth?.connected ? "OAuth ✓" : "OAuth ulash"}</button>
         <button class="ghost" data-act="test" style="font-size:12px;padding:6px 13px">
           ${icon("play")} Test
         </button>

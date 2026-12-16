@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MCP Hub — OAuth Ruxsat</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body { display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }
+    .oauth-card { width:100%; max-width:440px; background:var(--surface, #16181d); border:1px solid var(--border, #2a2e39); border-radius:16px; padding:24px; box-shadow:0 16px 40px rgba(0,0,0,.35); }
+    .oauth-card h1 { font-size:20px; margin:0 0 8px; }
+    .oauth-meta { font-size:13px; color:var(--muted, #9aa3b2); margin-bottom:16px; }
+    .oauth-field { margin-bottom:14px; }
+    .oauth-field label { display:block; font-size:13px; margin-bottom:6px; color:var(--muted, #9aa3b2); }
+    .oauth-field input, .oauth-field select { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border, #2a2e39); background:var(--bg, #0e1014); color:inherit; font-size:14px; box-sizing:border-box; }
+    .oauth-actions { display:flex; gap:10px; margin-top:18px; }
+    .oauth-actions button { flex:1; padding:10px 14px; border-radius:10px; border:none; font-weight:600; cursor:pointer; }
+    .btn-approve { background:#3b82f6; color:#fff; }
+    .btn-deny { background:transparent; border:1px solid var(--border, #2a2e39) !important; color:inherit; }
+    .oauth-err { color:#f87171; font-size:13px; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <div class="oauth-card">
+    <h1>MCP Hub — OAuth 2.1</h1>
+    <div id="clientInfo" class="oauth-meta">Client tekshirilmoqda...</div>
+    <form id="authForm" style="display:none">
+      <div class="oauth-field">
+        <label for="username">Username</label>
+        <input id="username" name="username" required autocomplete="username" />
+      </div>
+      <div class="oauth-field">
+        <label for="password">Parol</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
+      </div>
+      <div class="oauth-field">
+        <label for="ttl">Token amal qilish muddati</label>
+        <select id="ttl" name="ttl_seconds">
+          <option value="3600">1 soat</option>
+          <option value="86400" selected>1 kun</option>
+          <option value="604800">7 kun</option>
+          <option value="2592000">30 kun</option>
+        </select>
+      </div>
+      <div class="oauth-actions">
+        <button type="button" id="denyBtn" class="btn-deny">Rad etish</button>
+        <button type="submit" id="approveBtn" class="btn-approve">Ruxsat berish</button>
+      </div>
+      <div id="errBox" class="oauth-err"></div>
+    </form>
+    <div id="fatalBox" class="oauth-err"></div>
+  </div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const clientId = q.get("client_id") || "";
+    const redirectUri = q.get("redirect_uri") || "";
+    const responseType = q.get("response_type") || "";
+    const codeChallenge = q.get("code_challenge") || "";
+    const codeChallengeMethod = q.get("code_challenge_method") || "";
+    const state = q.get("state") || "";
+    const scope = q.get("scope") || "mcp";
+
+    const clientInfo = document.getElementById("clientInfo");
+    const authForm = document.getElementById("authForm");
+    const errBox = document.getElementById("errBox");
+    const fatalBox = document.getElementById("fatalBox");
+
+    async function init() {
+      if (responseType !== "code" || codeChallengeMethod !== "S256" || !codeChallenge) {
+        fatalBox.textContent = "Noto'g'ri OAuth parametrlari (response_type=code va PKCE S256 majburiy).";
+        clientInfo.textContent = "";
+        return;
+      }
+      const res = await fetch(`/api/oauth/client?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}`);
+      const data = await res.json();
+      if (!res.ok || !data.valid) {
+        fatalBox.textContent = data.error_description || data.error || "Client tekshiruvdan o'tmadi.";
+        clientInfo.textContent = "";
+        return;
+      }
+      clientInfo.textContent = `"${data.client_name}" ilovasi MCP Hub hisobingizga ulanishni so'rayapti (scope: ${scope}).`;
+      authForm.style.display = "block";
+    }
+
+    document.getElementById("denyBtn").onclick = () => {
+      if (!redirectUri) return;
+      const u = new URL(redirectUri);
+      u.searchParams.set("error", "access_denied");
+      if (state) u.searchParams.set("state", state);
+      location.href = u.toString();
+    };
+
+    authForm.onsubmit = async (e) => {
+      e.preventDefault();
+      errBox.textContent = "";
+      const btn = document.getElementById("approveBtn");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/oauth/authorize-approve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("username").value.trim(),
+            password: document.getElementById("password").value,
+            client_id: clientId,
+            redirect_uri: redirectUri,
+            code_challenge: codeChallenge,
+            code_challenge_method: codeChallengeMethod,
+            scope,
+            ttl_seconds: Number(document.getElementById("ttl").value),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.code) {
+          errBox.textContent = data.error_description || data.error || "Xatolik yuz berdi.";
+          btn.disabled = false;
+          return;
+        }
+        const u = new URL(redirectUri);
+        u.searchParams.set("code", data.code);
+        if (state) u.searchParams.set("state", state);
+        location.href = u.toString();
+      } catch (err) {
+        errBox.textContent = err.message;
+        btn.disabled = false;
+      }
+    };
+
+    init();
+  </script>
+</body>
+</html>
