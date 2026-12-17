@@ -17,7 +17,7 @@ async function startConnectorOAuth(id) {
         openModal("OAuth 2.1 Ulanish", `
           <p class="hint" style="margin-top:0">Brauzer popup oynani blokladi. Quyidagi tugma orqali OAuth ruxsat sahifasini oching:</p>
           <div style="margin-top:16px;display:flex;gap:10px;justify-content:flex-end">
-            <a class="primary" href="${escapeHtml(data.authorizeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600">
+            <a class="primary" href="${escapeHtml(data.authorizeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:0px;text-decoration:none;font-weight:600">
               ${icon("link")} OAuth sahifasini ochish
             </a>
           </div>
@@ -486,7 +486,7 @@ function renderAuth() {
   $("dashboard").hidden = true;
   $("hero-section")?.classList.remove("compact");
   const oauthBanner = isOAuthRoute() && oauthContext.status === "ready" ? `
-    <div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:var(--accent-dim);border:1px solid rgba(16,185,129,0.32);font-size:13px;line-height:1.5">
+    <div style="margin-bottom:16px;padding:12px 14px;border-radius:0px;background:var(--accent-dim);border:1px solid rgba(16,185,129,0.32);font-size:13px;line-height:1.5">
       <div style="font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;margin-bottom:4px">
         ${icon("link")} OAuth 2.1 Ruxsat So'rovi
       </div>
