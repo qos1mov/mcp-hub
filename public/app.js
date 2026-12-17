@@ -271,6 +271,160 @@ async function maybeCompleteOAuth() {
   throw new Error("OAuth ruxsat kodi olinmadi.");
 }
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function logout() {
+  state.account = null;
+  state.password = "";
+  state.accountId = "";
+  state.username = "";
+  state.mcpKey = "";
+  state.oauthTokens = [];
+  clearSession();
+  if ($("top-actions")) $("top-actions").innerHTML = "";
+  $("hero-section")?.classList.remove("compact");
+  if ($("dashboard")) {
+    $("dashboard").hidden = true;
+    $("dashboard").innerHTML = "";
+  }
+  if ($("auth")) $("auth").hidden = false;
+  renderAuth();
+}
+
+function closeModal() {
+  document.querySelectorAll(".modal-backdrop").forEach((el) => el.remove());
+}
+
+function openModal(title, bodyHtml, isLarge = false) {
+  closeModal();
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal ${isLarge ? "modal-lg" : ""}" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div class="modal-title">${escapeHtml(title)}</div>
+        <button type="button" class="secondary small" id="modal-close-x" aria-label="Yopish">${icon("x")}</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </div>
+  `;
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  document.body.appendChild(backdrop);
+  $("modal-close-x")?.addEventListener("click", closeModal);
+}
+
+async function doLogin() {
+  const username = ($("login-user")?.value || "").trim();
+  const password = $("login-pass")?.value || "";
+  if (!username || !password) return toast("Username va parolni kiriting", "err");
+  const btn = $("login");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    state.accountId = res.accountId;
+    state.username = res.username || username;
+    state.password = password;
+    state.mcpKey = res.mcpKey || "";
+    saveSession();
+    if (isOAuthRoute()) {
+      await maybeCompleteOAuth();
+      return;
+    }
+    await loadAccount();
+    toast("Muvaffaqiyatli kirdingiz", "ok");
+  } catch (err) {
+    toast(err.message || "Kirishda xatolik", "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function registerAccount() {
+  const username = ($("reg-user")?.value || "").trim();
+  const password = $("reg-pass")?.value || "";
+  if (!username || !password) return toast("Username va parolni kiriting", "err");
+  const btn = $("create");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/register", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    state.accountId = res.accountId;
+    state.username = res.username || username;
+    state.password = password;
+    state.mcpKey = res.mcpKey || "";
+    saveSession();
+    if (isOAuthRoute()) {
+      await maybeCompleteOAuth();
+      return;
+    }
+    await loadAccount();
+    toast("Yangi hisob yaratildi", "ok");
+  } catch (err) {
+    toast(err.message || "Ro'yxatdan o'tishda xatolik", "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderOAuthAuthorize() {
+  if (oauthContext.status === "error") {
+    renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
+    return;
+  }
+  $("auth").hidden = false;
+  $("dashboard").hidden = true;
+  $("hero-section")?.classList.remove("compact");
+  $("auth").innerHTML = `
+    <div class="auth-container">
+      <div class="card-title" style="margin-bottom:10px;color:var(--emerald)">
+        ${icon("link")} OAuth 2.1 Ruxsatni Tasdiqlash
+      </div>
+      <p class="hint" style="margin:0 0 14px;line-height:1.6">
+        <strong>${escapeHtml(oauthContext.clientName || "AI ilova")}</strong> sizning <strong>@${escapeHtml(state.username)}</strong> MCP Hub hisobingizdagi toollarga ulanish uchun ruxsat so'ramoqda.
+      </p>
+      <label for="oauth-ttl">Token amal qilish muddati</label>
+      <select id="oauth-ttl" style="margin-bottom:16px">
+        <option value="86400" selected>1 kun (24 soat)</option>
+        <option value="604800">7 kun</option>
+        <option value="2592000">30 kun</option>
+        <option value="3600">1 soat</option>
+      </select>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button type="button" class="secondary" id="oauth-deny-btn" style="flex:1">Rad etish</button>
+        <button type="button" class="primary" id="oauth-approve-btn" style="flex:1">${icon("check")} Approve</button>
+      </div>
+    </div>
+  `;
+  $("oauth-deny-btn")?.addEventListener("click", () => {
+    if (!oauthContext.params?.redirect_uri) return;
+    location.replace(buildOAuthRedirectUrl(oauthContext.params.redirect_uri, {
+      error: "access_denied",
+      state: oauthContext.params.state,
+    }));
+  });
+  $("oauth-approve-btn")?.addEventListener("click", async () => {
+    try {
+      await maybeCompleteOAuth();
+    } catch (err) {
+      renderOAuthStatusCard("OAuth xatosi", err.message || "Ruxsat berilmadi", { isError: true, showActions: true });
+    }
+  });
+}
+
 function clearSession() {
   ["hub_accountId","hub_password","hub_mcpKey","hub_username"].forEach(k => localStorage.removeItem(k));
 }
@@ -558,12 +712,10 @@ function renderDash() {
   else if (activeTab === "endpoints") panelHtml = renderEndpointsTab(publicMcpUrl);
   else if (activeTab === "security") panelHtml = renderSecurityTab();
 
-  $("app").innerHTML = `
-    <div class="hero compact">
-      <div class="hero-kicker"><span class="pulse-dot"></span> OAUTH 2.1 + PKCE &bull; MCP GATEWAY</div>
-      <h1>MCP Hub <span class="text-gradient">Developer Console</span></h1>
-      <p class="hero-sub">Yagona public endpoint: <code style="color:var(--emerald)">${escapeHtml(publicMcpUrl)}</code> &mdash; barcha MCP serverlaringiz bir joyda.</p>
-    </div>
+  $("auth").hidden = true;
+  $("dashboard").hidden = false;
+  $("hero-section")?.classList.add("compact");
+  $("dashboard").innerHTML = `
 
     <div class="workspace-tabs-wrap">
       <div class="workspace-tabs" role="tablist" aria-label="MCP Hub bo'limlari">
@@ -1870,4 +2022,9 @@ async function loadAccount() {
   }
 }
 
-loadAccount();
+(async function boot() {
+  if (isOAuthRoute()) {
+    await verifyOAuthRequest();
+  }
+  await loadAccount();
+})();
