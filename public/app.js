@@ -289,7 +289,7 @@ function logout() {
   state.oauthTokens = [];
   clearSession();
   if ($("top-actions")) $("top-actions").innerHTML = "";
-  $("hero-section")?.classList.remove("compact");
+  $("hero-section")?.classList.remove("hidden-on-dash");
   if ($("dashboard")) {
     $("dashboard").hidden = true;
     $("dashboard").innerHTML = "";
@@ -387,7 +387,7 @@ function renderOAuthAuthorize() {
   }
   $("auth").hidden = false;
   $("dashboard").hidden = true;
-  $("hero-section")?.classList.remove("compact");
+  $("hero-section")?.classList.remove("hidden-on-dash");
   $("auth").innerHTML = `
     <div class="auth-container">
       <div class="card-title" style="margin-bottom:10px;color:var(--emerald)">
@@ -472,7 +472,7 @@ function renderTopActions() {
     state.username = ""; state.mcpKey = "";
     clearSession();
     $("top-actions").innerHTML = "";
-    $("hero-section")?.classList.remove("compact");
+    $("hero-section")?.classList.remove("hidden-on-dash");
     renderAuth();
   };
 }
@@ -484,7 +484,7 @@ function renderAuth() {
   }
   $("auth").hidden = false;
   $("dashboard").hidden = true;
-  $("hero-section")?.classList.remove("compact");
+  $("hero-section")?.classList.remove("hidden-on-dash");
   const oauthBanner = isOAuthRoute() && oauthContext.status === "ready" ? `
     <div style="margin-bottom:16px;padding:12px 14px;border-radius:0px;background:var(--accent-dim);border:1px solid rgba(16,185,129,0.32);font-size:13px;line-height:1.5">
       <div style="font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;margin-bottom:4px">
@@ -694,7 +694,7 @@ function renderDash() {
   }
 
   $("top-actions").innerHTML = `
-    <span class="user-badge" title="Faol foydalanuvchi">${icon("user")} ${escapeHtml(a.username)}</span>
+    <span class="user-badge" title="Faol foydalanuvchi">${icon("user")} @${escapeHtml(a.username)}</span>
     <button class="secondary small" id="logout">${icon("logout")} Chiqish</button>
   `;
   $("logout").addEventListener("click", logout);
@@ -714,7 +714,7 @@ function renderDash() {
 
   $("auth").hidden = true;
   $("dashboard").hidden = false;
-  $("hero-section")?.classList.add("compact");
+  $("hero-section")?.classList.add("hidden-on-dash");
   $("dashboard").innerHTML = `
 
     <div class="workspace-tabs-wrap">
@@ -769,51 +769,51 @@ function bindWorkspaceTabs() {
 
 function renderConnectorsTab(a, connectors, enabledCount) {
   const presets = [
-    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "none" },
-    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "none" },
-    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "none" },
-    { name: "MRsecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "none" },
-    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "none" },
-    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "none" },
-    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "none" },
-    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "none" },
-    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "none" },
+    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "oauth" },
+    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "oauth" },
+    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "oauth" },
+    { name: "MRSecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "oauth" },
+    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "oauth" },
+    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "oauth" },
+    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "oauth" },
+    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "oauth" },
+    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "oauth" },
   ];
 
   const listHtml = connectors.length
     ? connectors.map(c => {
-        const isOAuth = c.authType === "oauth";
-        const oauthReady = isOAuth && Boolean(c.oauthConnected);
-        let authBadge = `<span class="badge">Public / None</span>`;
-        if (isOAuth) {
+        const isBearer = c.authType === "bearer" || (c.authType === "header" && String(c.authHeader || "").toLowerCase() === "authorization");
+        const isHeader = c.authType === "header" && !isBearer;
+        const supportsOAuth = !isBearer && !isHeader && /^https?:\/\//i.test(String(c.url || ""));
+        const oauthReady = Boolean(c.oauthConnected || c.oauth?.connected);
+        let authBadge = "";
+        if (supportsOAuth) {
           authBadge = oauthReady
             ? `<span class="badge on">OAuth ✓</span>`
-            : `<span class="badge off">OAuth Kutilmoqda</span>`;
-        } else if (c.authType === "bearer") {
+            : `<span class="badge warn">OAuth Ulanmagan</span>`;
+        } else if (isBearer) {
           authBadge = `<span class="badge cyan">Bearer Token</span>`;
-        } else if (c.authType === "header") {
+        } else if (isHeader) {
           authBadge = `<span class="badge cyan">${escapeHtml(c.authHeader || "Custom Header")}</span>`;
         }
 
+        const isLegacyNgrok = /ngrok-free\.dev|ngrok\.io|ngrok-free\.app/i.test(String(c.url || ""));
         const overrideCount = Object.keys(c.toolOverrides || {}).length;
         const customCount = Array.isArray(c.customTools) ? c.customTools.length : 0;
 
         return `
           <div class="connector-item ${c.enabled !== false ? "active" : ""}">
-            <div class="connector-header">
-              <div>
-                <div class="connector-name">
-                  <span>${escapeHtml(c.name)}</span>
-                  <span class="prefix-tag">${escapeHtml(c.prefix)}__*</span>
-                  <span class="badge ${c.enabled !== false ? "on" : "off"}">${c.enabled !== false ? "Faol" : "O'chiq"}</span>
-                  ${authBadge}
-                  ${overrideCount ? `<span class="badge cyan">${overrideCount} override</span>` : ""}
-                  ${customCount ? `<span class="badge custom">+${customCount} custom</span>` : ""}
-                </div>
-                <div class="connector-url">${escapeHtml(c.url)}</div>
+            <div class="connector-row-1">
+              <div class="connector-meta-left">
+                <span class="connector-title">${escapeHtml(c.name)}</span>
+                <span class="prefix-tag">${escapeHtml(c.prefix)}__*</span>
+                <span class="badge ${c.enabled !== false ? "on" : "off"}">${c.enabled !== false ? "Faol" : "O'chiq"}</span>
+                ${authBadge}
+                ${overrideCount ? `<span class="badge cyan">${overrideCount} override</span>` : ""}
+                ${customCount ? `<span class="badge custom">+${customCount} custom</span>` : ""}
               </div>
               <div class="connector-actions">
-                ${isOAuth ? `<button class="${oauthReady ? "secondary" : "primary"} small" data-oauth="${escapeHtml(c.id)}">${icon("key")} ${oauthReady ? "Qayta ulash" : "OAuth Ulash"}</button>` : ""}
+                ${supportsOAuth ? `<button class="${oauthReady ? "secondary" : "primary"} small" data-oauth="${escapeHtml(c.id)}">${icon("key")} ${oauthReady ? "Qayta ulash" : "OAuth Ulash"}</button>` : ""}
                 <button class="secondary small" data-test="${escapeHtml(c.id)}">${icon("play")} Test</button>
                 <button class="secondary small" data-inspect="${escapeHtml(c.id)}" title="Playground da ochish">${icon("terminal")} Inspect</button>
                 <button class="secondary small" data-tools="${escapeHtml(c.id)}">${icon("tools")} Toollar</button>
@@ -821,6 +821,10 @@ function renderConnectorsTab(a, connectors, enabledCount) {
                 <button class="secondary small" data-toggle="${escapeHtml(c.id)}">${icon("power")} ${c.enabled !== false ? "O'chirish" : "Yoqish"}</button>
                 <button class="danger small" data-del="${escapeHtml(c.id)}" title="O'chirish">${icon("trash")}</button>
               </div>
+            </div>
+            <div class="connector-row-2">
+              <div class="connector-url">${escapeHtml(c.url)}</div>
+              ${isLegacyNgrok ? `<button type="button" class="warn small" data-fix-ngrok="${escapeHtml(c.id)}">${icon("refresh")} Vercel URL ga yangilash</button>` : ""}
             </div>
             <pre class="connector-result" id="res-${escapeHtml(c.id)}"></pre>
           </div>
@@ -871,8 +875,8 @@ function renderConnectorsTab(a, connectors, enabledCount) {
         <div>
           <label for="c-auth">Autentifikatsiya Turi</label>
           <select id="c-auth">
+            <option value="oauth" selected>OAuth 2.1 + PKCE (Dynamic Client)</option>
             <option value="none">Yo'q (Public / OAuth Discovery)</option>
-            <option value="oauth">OAuth 2.1 + PKCE (Dynamic Client)</option>
             <option value="bearer">Bearer Token</option>
             <option value="header">Maxsus HTTP Header</option>
           </select>
@@ -895,15 +899,15 @@ function renderConnectorsTab(a, connectors, enabledCount) {
 
 function bindConnectorsTab(connectors) {
   const presets = [
-    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "none" },
-    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "none" },
-    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "none" },
-    { name: "MRsecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "none" },
-    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "none" },
-    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "none" },
-    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "none" },
-    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "none" },
-    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "none" },
+    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "oauth" },
+    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "oauth" },
+    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "oauth" },
+    { name: "MRSecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "oauth" },
+    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "oauth" },
+    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "oauth" },
+    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "oauth" },
+    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "oauth" },
+    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "oauth" },
   ];
 
   $("refresh-account-btn")?.addEventListener("click", () => loadAccount().then(() => toast("Ma'lumotlar yangilandi", "ok")));
@@ -952,6 +956,25 @@ function bindConnectorsTab(connectors) {
 
   document.querySelectorAll("[data-oauth]").forEach(btn => {
     btn.addEventListener("click", () => startConnectorOAuth(btn.dataset.oauth));
+  });
+
+  document.querySelectorAll("[data-fix-ngrok]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.fixNgrok;
+      const c = connectors.find(x => x.id === id);
+      if (!c) return;
+      const nextUrl = "https://cmcomputer.vercel.app/mcp";
+      try {
+        await authApi(`/api/account/${state.accountId}/connectors/${id}`, {
+          method: "PUT",
+          body: JSON.stringify({ url: nextUrl, authType: "oauth" }),
+        });
+        toast(`${c.name} URL manzili ${nextUrl} ga yangilandi`, "ok");
+        await loadAccount();
+      } catch (err) {
+        toast(err.message || "URL yangilanmadi", "err");
+      }
+    });
   });
 
   document.querySelectorAll("[data-inspect]").forEach(btn => {
@@ -1486,7 +1509,13 @@ function openConnectorEditor(c) {
       <div><label>Nomi</label><input id="ed-name" value="${escapeHtml(c.name)}" /></div>
       <div><label>Prefiks</label><input id="ed-prefix" value="${escapeHtml(c.prefix)}" /></div>
     </div>
-    <div style="margin-top:12px"><label>MCP URL (toza public URL)</label><input id="ed-url" value="${escapeHtml(c.url)}" /></div>
+    <div style="margin-top:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+        <label style="margin:0">MCP URL (toza public URL)</label>
+        ${/ngrok-free\.dev|ngrok\.io|ngrok-free\.app/i.test(String(c.url || "")) ? `<button type="button" class="warn small" id="ed-fix-ngrok">${icon("refresh")} https://cmcomputer.vercel.app/mcp qo'yish</button>` : ""}
+      </div>
+      <input id="ed-url" value="${escapeHtml(c.url)}" />
+    </div>
     <div class="grid-2" style="margin-top:12px">
       <div>
         <label>Auth turi</label>
@@ -1518,6 +1547,12 @@ function openConnectorEditor(c) {
     $("ed-val-wrap").style.display = (t === "bearer" || t === "header") ? "" : "none";
   });
 
+  $("ed-fix-ngrok")?.addEventListener("click", () => {
+    $("ed-url").value = "https://cmcomputer.vercel.app/mcp";
+    $("ed-auth").value = "oauth";
+    $("ed-auth").dispatchEvent(new Event("change"));
+    toast("CMComputer Vercel URL qo'yildi", "ok");
+  });
   $("ed-cancel").addEventListener("click", closeModal);
   $("ed-save").addEventListener("click", async () => {
     const url = $("ed-url").value.trim();

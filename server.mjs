@@ -91,7 +91,7 @@ function bearer(req) {
 }
 
 function passwordFrom(req) {
-  return query(req).get("p") || query(req).get("pass") || bearer(req);
+  return req.headers["x-hub-password"] || query(req).get("p") || query(req).get("pass") || bearer(req);
 }
 
 function parseBasicClientAuth(req) {
@@ -166,18 +166,22 @@ function normalizeConnector(input, existing) {
   const authHeader = pick("authHeader");
   const authValue = pick("authValue");
   let authType = String(input.authType ?? existing?.authType ?? "").trim().toLowerCase();
-  if (!["none", "header", "oauth"].includes(authType)) {
-    authType = existing?.oauth?.accessToken ? "oauth" : (authHeader && authValue ? "header" : "none");
+  if (!["none", "header", "bearer", "oauth"].includes(authType)) {
+    authType = (existing?.oauth?.accessToken || existing?.oauth?.refreshToken) ? "oauth" : (authHeader && authValue ? "header" : "none");
   }
+  const resolvedHeader = authType === "bearer" ? "Authorization" : (authType === "oauth" ? "" : authHeader);
+  const resolvedValue = authType === "bearer"
+    ? (authValue ? (authValue.startsWith("Bearer ") ? authValue : `Bearer ${authValue}`) : "")
+    : (authType === "oauth" ? "" : authValue);
   return {
     id: existing?.id || token(6),
     name,
     prefix,
     url,
     authType,
-    authHeader: authType === "oauth" ? "" : authHeader,
-    authValue: authType === "oauth" ? "" : authValue,
-    ...(existing?.oauth && authType === "oauth" ? { oauth: existing.oauth } : {}),
+    authHeader: resolvedHeader,
+    authValue: resolvedValue,
+    ...(existing?.oauth && (authType === "oauth" || authType === "none") ? { oauth: existing.oauth } : {}),
     enabled: input.enabled === undefined ? existing?.enabled ?? true : Boolean(input.enabled),
     toolOverrides: existing?.toolOverrides || {},
     createdAt: existing?.createdAt || new Date().toISOString(),
@@ -854,6 +858,14 @@ async function handleRequest(req, res) {
       const account = await requireAdmin(m.accountId, pass);
       const connector = account.connectors.find((x) => x.id === m.id);
       if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+
+      if (connector.authType !== "oauth") {
+        connector.authType = "oauth";
+        connector.authHeader = "";
+        connector.authValue = "";
+        connector.updatedAt = new Date().toISOString();
+        await saveAccount(account);
+      }
 
       const meta = await discoverOAuthMetadata(connector.url);
       const callbackUri = `${origin}/api/oauth/connector-callback`;
