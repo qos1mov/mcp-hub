@@ -9,6 +9,7 @@ import {
   createAccount,
   createOAuthCode,
   getOAuthClient,
+  matchesHubRedirectUri,
   issueOAuthTokens,
   listOAuthTokens,
   loginAccount,
@@ -448,7 +449,7 @@ async function handleRequest(req, res) {
       if (!client) {
         return send(res, 400, { valid: false, error: "invalid_client", error_description: "Noma'lum OAuth client" });
       }
-      if (!client.redirectUris.includes(redirectUri)) {
+      if (!isValidRedirectUri(redirectUri) || (!client.unregisteredPublic && !matchesHubRedirectUri(client.redirectUris, redirectUri))) {
         return send(res, 400, { valid: false, error: "invalid_redirect_uri", error_description: "redirect_uri ro'yxatdan o'tmagan" });
       }
       return send(res, 200, { valid: true, client_id: client.clientId, client_name: client.clientName });
@@ -483,7 +484,7 @@ async function handleRequest(req, res) {
         return send(res, 400, { error: "invalid_request", error_description: "Noto'g'ri TTL" });
       }
       const client = await getOAuthClient(clientId);
-      if (!client || !client.redirectUris.includes(redirectUri)) {
+      if (!client || !isValidRedirectUri(redirectUri) || (!client.unregisteredPublic && !matchesHubRedirectUri(client.redirectUris, redirectUri))) {
         return send(res, 400, { error: "invalid_client", error_description: "Client yoki redirect_uri noto'g'ri" });
       }
       const scopes = sanitizeScopes(body.scope);
