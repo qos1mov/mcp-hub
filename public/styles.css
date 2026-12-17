@@ -36,6 +36,7 @@
 }
 
 html {
+  color-scheme: dark;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -1205,4 +1206,34 @@ pre.test-result-box.err {
     right: 14px;
     bottom: 14px;
   }
+}
+
+/* Native Dark Controls & Autofill Override */
+select, option, optgroup {
+  background-color: #06080c;
+  color: #e6edf7;
+}
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: #e6edf7 !important;
+  -webkit-box-shadow: 0 0 0 1000px #06080c inset !important;
+  box-shadow: 0 0 0 1000px #06080c inset !important;
+  caret-color: #e6edf7;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #06080c;
+}
+::-webkit-scrollbar-thumb {
+  background: #1a2232;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #263247;
 }
