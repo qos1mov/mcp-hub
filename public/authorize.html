@@ -3,52 +3,65 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>MCP Hub — OAuth Ruxsat</title>
+  <meta name="theme-color" content="#06080c" />
+  <title>MCP Hub — OAuth 2.1 Ruxsat</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
   <style>
-    body { display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }
-    .oauth-card { width:100%; max-width:440px; background:var(--surface, #16181d); border:1px solid var(--border, #2a2e39); border-radius:16px; padding:24px; box-shadow:0 16px 40px rgba(0,0,0,.35); }
-    .oauth-card h1 { font-size:20px; margin:0 0 8px; }
-    .oauth-meta { font-size:13px; color:var(--muted, #9aa3b2); margin-bottom:16px; }
-    .oauth-field { margin-bottom:14px; }
-    .oauth-field label { display:block; font-size:13px; margin-bottom:6px; color:var(--muted, #9aa3b2); }
-    .oauth-field input, .oauth-field select { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border, #2a2e39); background:var(--bg, #0e1014); color:inherit; font-size:14px; box-sizing:border-box; }
-    .oauth-actions { display:flex; gap:10px; margin-top:18px; }
-    .oauth-actions button { flex:1; padding:10px 14px; border-radius:10px; border:none; font-weight:600; cursor:pointer; }
-    .btn-approve { background:#3b82f6; color:#fff; }
-    .btn-deny { background:transparent; border:1px solid var(--border, #2a2e39) !important; color:inherit; }
-    .oauth-err { color:#f87171; font-size:13px; margin-top:10px; }
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+    .oauth-shell { position: relative; z-index: 2; width: 100%; max-width: 440px; }
+    .oauth-card { background: #0b0f17; border: 1px solid #1a2232; border-radius: 14px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.6); }
+    .oauth-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.35); color: #10b981; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; margin-bottom: 14px; }
+    .oauth-card h1 { font-size: 20px; margin: 0 0 8px; letter-spacing: -0.02em; }
+    .oauth-meta { font-size: 13px; color: #94a3b8; margin-bottom: 18px; line-height: 1.5; background: #06080c; border: 1px solid #1a2232; border-radius: 10px; padding: 12px 14px; }
+    .oauth-field { margin-bottom: 14px; }
+    .oauth-field label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; color: #94a3b8; }
+    .oauth-field input, .oauth-field select { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid #1a2232; background: #06080c; color: #f8fafc; font-size: 14px; }
+    .oauth-field input:focus, .oauth-field select:focus { outline: none; border-color: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,.14); }
+    .oauth-actions { display: flex; gap: 10px; margin-top: 20px; }
+    .oauth-actions button { flex: 1; padding: 11px 14px; border-radius: 9px; font-weight: 600; font-size: 13.5px; cursor: pointer; }
+    .btn-approve { background: #10b981; color: #04130d; border: 1px solid #10b981; }
+    .btn-approve:hover { background: #34d399; }
+    .btn-deny { background: #111827; border: 1px solid #1a2232; color: #cbd5e1; }
+    .oauth-err { color: #f87171; font-size: 12.5px; margin-top: 12px; line-height: 1.45; }
   </style>
 </head>
 <body>
-  <div class="oauth-card">
-    <h1>MCP Hub — OAuth 2.1</h1>
-    <div id="clientInfo" class="oauth-meta">Client tekshirilmoqda...</div>
-    <form id="authForm" style="display:none">
-      <div class="oauth-field">
-        <label for="username">Username</label>
-        <input id="username" name="username" required autocomplete="username" />
-      </div>
-      <div class="oauth-field">
-        <label for="password">Parol</label>
-        <input id="password" name="password" type="password" required autocomplete="current-password" />
-      </div>
-      <div class="oauth-field">
-        <label for="ttl">Token amal qilish muddati</label>
-        <select id="ttl" name="ttl_seconds">
-          <option value="3600">1 soat</option>
-          <option value="86400" selected>1 kun</option>
-          <option value="604800">7 kun</option>
-          <option value="2592000">30 kun</option>
-        </select>
-      </div>
-      <div class="oauth-actions">
-        <button type="button" id="denyBtn" class="btn-deny">Rad etish</button>
-        <button type="submit" id="approveBtn" class="btn-approve">Ruxsat berish</button>
-      </div>
-      <div id="errBox" class="oauth-err"></div>
-    </form>
-    <div id="fatalBox" class="oauth-err"></div>
+  <div class="ambient-grid" aria-hidden="true"></div>
+  <div class="oauth-shell">
+    <div class="oauth-card">
+      <div class="oauth-badge">OAUTH 2.1 + PKCE S256</div>
+      <h1>MCP Hub — Ulanish Ruxsati</h1>
+      <div id="clientInfo" class="oauth-meta">Client ma'lumotlari tekshirilmoqda...</div>
+      <form id="authForm" style="display:none">
+        <div class="oauth-field">
+          <label for="username">Username</label>
+          <input id="username" name="username" required autocomplete="username" placeholder="username" />
+        </div>
+        <div class="oauth-field">
+          <label for="password">Parol</label>
+          <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+        </div>
+        <div class="oauth-field">
+          <label for="ttl">Access Token amal qilish muddati</label>
+          <select id="ttl" name="ttl_seconds">
+            <option value="3600">1 soat</option>
+            <option value="86400" selected>1 kun (24 soat)</option>
+            <option value="604800">7 kun</option>
+            <option value="2592000">30 kun</option>
+          </select>
+        </div>
+        <div class="oauth-actions">
+          <button type="button" id="denyBtn" class="btn-deny">Rad etish</button>
+          <button type="submit" id="approveBtn" class="btn-approve">Ruxsat berish</button>
+        </div>
+        <div id="errBox" class="oauth-err"></div>
+      </form>
+      <div id="fatalBox" class="oauth-err"></div>
+    </div>
   </div>
   <script>
     const q = new URLSearchParams(location.search);
@@ -68,17 +81,17 @@
     async function init() {
       if (responseType !== "code" || codeChallengeMethod !== "S256" || !codeChallenge) {
         fatalBox.textContent = "Noto'g'ri OAuth parametrlari (response_type=code va PKCE S256 majburiy).";
-        clientInfo.textContent = "";
+        clientInfo.style.display = "none";
         return;
       }
       const res = await fetch(`/api/oauth/client?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}`);
       const data = await res.json();
       if (!res.ok || !data.valid) {
         fatalBox.textContent = data.error_description || data.error || "Client tekshiruvdan o'tmadi.";
-        clientInfo.textContent = "";
+        clientInfo.style.display = "none";
         return;
       }
-      clientInfo.textContent = `"${data.client_name}" ilovasi MCP Hub hisobingizga ulanishni so'rayapti (scope: ${scope}).`;
+      clientInfo.innerHTML = `<strong style="color:#f8fafc">${String(data.client_name || clientId).replace(/</g, "&lt;")}</strong> ilovasi MCP Hub hisobingizga ulanishni so'rayapti <code style="color:#38bdf8;font-family:'JetBrains Mono',monospace">scope: ${String(scope).replace(/</g, "&lt;")}</code>.`;
       authForm.style.display = "block";
     }
 

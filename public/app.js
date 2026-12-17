@@ -30,13 +30,12 @@ async function startConnectorOAuth(id) {
 }
 
 /**
- * MCP Hub Frontend Application
- * Ultra-clean, modern, accessible design with zero emojis and pure inline SVG icons.
+ * MCP Hub Frontend Application — Timeless Dark Developer Edition
+ * 4-Tab Architecture (Connectors, Live Playground / Inspector, Endpoints & Clients, OAuth Tokens & Security)
  */
 
 const $ = (id) => document.getElementById(id);
 
-// Pure inline SVG icon system
 const ICONS = {
   check: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
   x: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
@@ -60,12 +59,20 @@ const ICONS = {
   link: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   code: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
   list: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`,
-  filter: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`,
+  terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
   spinner: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" class="spin"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`
 };
 
 function icon(name) {
   return ICONS[name] || "";
+}
+
+const VALID_TABS = ["connectors", "playground", "endpoints", "security"];
+
+function parseHashTab() {
+  const raw = String(location.hash || "").replace(/^#\/?/, "").split("?")[0].trim().toLowerCase();
+  return VALID_TABS.includes(raw) ? raw : "connectors";
 }
 
 const state = {
@@ -74,13 +81,27 @@ const state = {
   mcpKey: localStorage.getItem("hub_mcpKey") || "",
   username: localStorage.getItem("hub_username") || "",
   account: null,
-  authTab: "login", // 'login' | 'register'
+  authTab: "login",
+  activeTab: parseHashTab(),
   oauthTokens: [],
+  playground: {
+    connectorId: "",
+    toolsByConnector: {},
+    selectedTool: "",
+    argsJson: "{}",
+    lastRequest: null,
+    lastResponse: null,
+    lastStatus: null,
+    lastLatencyMs: null,
+    lastOk: null,
+    running: false,
+  },
+  endpointClientTab: "claude",
 };
 
 const oauthContext = {
   active: false,
-  status: "idle", // 'idle' | 'checking' | 'ready' | 'approving' | 'error'
+  status: "idle",
   params: null,
   clientName: "",
   error: "",
@@ -108,6 +129,15 @@ function toast(text, type = "") {
   el.className = "toast-wrap show" + (type ? " " + type : "");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = "toast-wrap"; }, 3200);
+}
+
+async function copyText(text, label = "Buferga nusxalandi") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label, "ok");
+  } catch {
+    toast("Nusxalashda xatolik", "err");
+  }
 }
 
 function saveSession() {
@@ -279,7 +309,7 @@ async function authApi(path, options = {}) {
 function renderTopActions() {
   $("top-actions").innerHTML = `
     <span class="user-badge">${icon("user")} @${escapeHtml(state.username)}</span>
-    <button class="ghost" id="logout" style="padding:6px 14px;font-size:13px">
+    <button class="ghost" id="logout" style="padding:6px 12px;font-size:12.5px">
       ${icon("logout")} Chiqish
     </button>
   `;
@@ -288,6 +318,7 @@ function renderTopActions() {
     state.username = ""; state.mcpKey = "";
     clearSession();
     $("top-actions").innerHTML = "";
+    $("hero-section")?.classList.remove("compact");
     renderAuth();
   };
 }
@@ -299,8 +330,9 @@ function renderAuth() {
   }
   $("auth").hidden = false;
   $("dashboard").hidden = true;
+  $("hero-section")?.classList.remove("compact");
   const oauthBanner = isOAuthRoute() && oauthContext.status === "ready" ? `
-    <div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:var(--accent-dim);border:1px solid rgba(48,255,145,0.28);font-size:13px;line-height:1.5">
+    <div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:var(--accent-dim);border:1px solid rgba(16,185,129,0.32);font-size:13px;line-height:1.5">
       <div style="font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;margin-bottom:4px">
         ${icon("link")} OAuth 2.1 Ruxsat So'rovi
       </div>
@@ -329,7 +361,6 @@ function renderAuth() {
         </button>
       </div>
 
-      <!-- Login View -->
       <div id="auth-login-panel" style="${state.authTab === 'login' ? '' : 'display:none;'}">
         <label>Username</label>
         <div class="input-with-icon">
@@ -343,14 +374,13 @@ function renderAuth() {
           <input id="login-pass" type="password" value="${escapeHtml(state.password)}" placeholder="••••••••" autocomplete="current-password" />
         </div>
 
-        <div style="margin-top:24px">
+        <div style="margin-top:20px">
           <button class="primary" id="login" style="width:100%;padding:11px">
             Kirish ${icon("play")}
           </button>
         </div>
       </div>
 
-      <!-- Register View -->
       <div id="auth-register-panel" style="${state.authTab === 'register' ? '' : 'display:none;'}">
         <label>Username tanlang</label>
         <div class="input-with-icon">
@@ -364,7 +394,7 @@ function renderAuth() {
           <input id="reg-pass" type="password" placeholder="kuchli parol kiriting" autocomplete="new-password" />
         </div>
 
-        <div style="margin-top:24px">
+        <div style="margin-top:20px">
           <button class="ok" id="create" style="width:100%;padding:11px">
             ${icon("plus")} Yangi hisob ochish
           </button>
@@ -404,1356 +434,1440 @@ function renderAuth() {
   });
 }
 
+function setActiveTab(tabId, updateHash = true) {
+  if (!VALID_TABS.includes(tabId)) return;
+  state.activeTab = tabId;
+  if (updateHash && location.hash !== `#${tabId}`) {
+    history.replaceState(null, "", `#${tabId}`);
+  }
+  renderDash();
+}
+
+window.addEventListener("hashchange", () => {
+  if (!state.account) return;
+  const next = parseHashTab();
+  if (next !== state.activeTab) {
+    state.activeTab = next;
+    renderDash();
+  }
+});
+
+function getHubPublicMcpUrl() {
+  return `${location.origin}/mcp/`;
+}
+
+function getSampleValueFromSchema(propSchema) {
+  if (!propSchema || typeof propSchema !== "object") return "";
+  if (propSchema.default !== undefined) return propSchema.default;
+  if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) return propSchema.enum[0];
+  const t = Array.isArray(propSchema.type) ? propSchema.type[0] : propSchema.type;
+  if (t === "number" || t === "integer") return 0;
+  if (t === "boolean") return false;
+  if (t === "array") return [];
+  if (t === "object") return {};
+  return "";
+}
+
+function buildSampleArgsFromTool(toolObj) {
+  const schema = toolObj?.inputSchema || toolObj?.originalInputSchema || {};
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const sample = {};
+  for (const [key, prop] of Object.entries(props)) {
+    if (required.has(key) || Object.keys(props).length <= 4) {
+      sample[key] = getSampleValueFromSchema(prop);
+    }
+  }
+  return JSON.stringify(sample, null, 2);
+}
+
+async function fetchOAuthTokens() {
+  if (!state.accountId) return;
+  try {
+    const data = await authApi(`/api/account/${state.accountId}/oauth-tokens`, {
+      method: "POST",
+      body: JSON.stringify({ _password: state.password }),
+    });
+    state.oauthTokens = Array.isArray(data?.tokens) ? data.tokens : [];
+    if (state.activeTab === "security") renderDash();
+  } catch (err) {
+    console.warn("OAuth tokens fetch failed:", err);
+  }
+}
+
+async function fetchPlaygroundTools(connectorId, forceRefresh = false) {
+  if (!connectorId) return;
+  if (!forceRefresh && state.playground.toolsByConnector[connectorId]) {
+    const cached = state.playground.toolsByConnector[connectorId];
+    if (cached.length && !cached.some(t => t.exposedName === state.playground.selectedTool)) {
+      state.playground.selectedTool = cached[0].exposedName;
+      state.playground.argsJson = buildSampleArgsFromTool(cached[0]);
+    }
+    return;
+  }
+  try {
+    const data = await authApi(`/api/account/${state.accountId}/connectors/${connectorId}/tools`, {
+      method: "POST",
+      body: JSON.stringify({ refresh: forceRefresh }),
+    });
+    const tools = Array.isArray(data?.tools) ? data.tools : [];
+    state.playground.toolsByConnector[connectorId] = tools;
+    const enabledTools = tools.filter(t => t.exposedName);
+    if (enabledTools.length) {
+      const keep = enabledTools.find(t => t.exposedName === state.playground.selectedTool) || enabledTools[0];
+      state.playground.selectedTool = keep.exposedName;
+      state.playground.argsJson = buildSampleArgsFromTool(keep);
+    } else {
+      state.playground.selectedTool = "";
+      state.playground.argsJson = "{}";
+    }
+  } catch (err) {
+    toast(err.message || "Toollar ro'yxatini olishda xatolik", "err");
+  }
+  if (state.activeTab === "playground") renderDash();
+}
+
 function renderDash() {
-  $("auth").hidden = true;
-  $("dashboard").hidden = false;
-  renderTopActions();
+  const a = state.account;
+  const connectors = a.connectors || [];
+  const enabledCount = connectors.filter(c => c.enabled !== false).length;
+  const activeTab = VALID_TABS.includes(state.activeTab) ? state.activeTab : "connectors";
+  const publicMcpUrl = getHubPublicMcpUrl();
 
-  const url = mcpUrl();
-  const connectors = state.account.connectors || [];
+  if (!state.playground.connectorId && connectors.length) {
+    const firstEnabled = connectors.find(c => c.enabled !== false) || connectors[0];
+    state.playground.connectorId = firstEnabled.id;
+  }
 
-  $("dashboard").innerHTML = `
-    <!-- Claude MCP URL Card -->
-    <div class="card">
-      <div class="card-title">
-        ${icon("link")} Claude MCP Gateway URL
-      </div>
-      <div class="urlbox">
-        <input id="mcp-url" readonly value="${url}" />
-        <button id="copy-url">
-          ${icon("copy")} Nusxa
-        </button>
-      </div>
-      <div class="meta-row">
-        <span class="meta-item">${icon("gear")} storage: <span class="val">${escapeHtml(state.account.storage)}</span></span>
-        <span class="meta-item">${icon("tools")} connectorlar: <span class="val">${connectors.length}</span></span>
-        <span class="meta-item"><span class="dot"></span> holat: <span class="val" style="color:var(--accent)">Online</span></span>
-      </div>
-      <p class="hint">Ushbu URL o'zgarmasdir. Uni bir marta Claude Desktop yoki Claude Web sozlamalariga kiritsangiz kifoya.</p>
+  $("top-actions").innerHTML = `
+    <span class="user-badge" title="Faol foydalanuvchi">${icon("user")} ${escapeHtml(a.username)}</span>
+    <button class="secondary small" id="logout">${icon("logout")} Chiqish</button>
+  `;
+  $("logout").addEventListener("click", logout);
+
+  const tabsMeta = [
+    { id: "connectors", label: "Connectors", icon: "link", count: `${enabledCount}/${connectors.length}` },
+    { id: "playground", label: "Live Playground / Inspector", icon: "terminal", count: null },
+    { id: "endpoints", label: "Endpoints & Clients", icon: "code", count: null },
+    { id: "security", label: "OAuth Tokens & Security", icon: "shield", count: state.oauthTokens.length ? String(state.oauthTokens.length) : null },
+  ];
+
+  let panelHtml = "";
+  if (activeTab === "connectors") panelHtml = renderConnectorsTab(a, connectors, enabledCount);
+  else if (activeTab === "playground") panelHtml = renderPlaygroundTab(connectors);
+  else if (activeTab === "endpoints") panelHtml = renderEndpointsTab(publicMcpUrl);
+  else if (activeTab === "security") panelHtml = renderSecurityTab();
+
+  $("app").innerHTML = `
+    <div class="hero compact">
+      <div class="hero-kicker"><span class="pulse-dot"></span> OAUTH 2.1 + PKCE &bull; MCP GATEWAY</div>
+      <h1>MCP Hub <span class="text-gradient">Developer Console</span></h1>
+      <p class="hero-sub">Yagona public endpoint: <code style="color:var(--emerald)">${escapeHtml(publicMcpUrl)}</code> &mdash; barcha MCP serverlaringiz bir joyda.</p>
     </div>
 
-    <!-- Connector qo'shish kartasi (Presets & Auth Dropdowns bilan) -->
-    <div class="card section-gap">
-      <div class="card-title">
-        ${icon("plus")} Yangi Connector Qo'shish
-      </div>
-
-      <!-- Presets Dropdown -->
-      <label>Shablondan tanlash (ixtiyoriy)</label>
-      <select id="c-preset">
-        <option value="">-- Shablondan avtomatik to'ldirish (ixtiyoriy) --</option>
-        <option value="cmcomputer">CMComputer (Mahalliy terminal va kompyuterni boshqarish)</option>
-        <option value="github">GitHub MCP (Repozitoriylar, pull requestlar va kod)</option>
-        <option value="memory">Memory MCP (Bilimlar bazasi va doimiy xotira)</option>
-        <option value="fetch">Fetch MCP (Veb-sahifalar va API so'rovlari)</option>
-        <option value="custom">Maxsus / Custom MCP Server</option>
-      </select>
-
-      <div class="grid-2" style="margin-top:14px">
-        <div>
-          <label>Nomi *</label>
-          <input id="c-name" placeholder="masalan: LifeMR yoki CMC" />
-        </div>
-        <div>
-          <label>Prefix *</label>
-          <input id="c-prefix" placeholder="masalan: cmc yoki lifemr" />
-        </div>
-      </div>
-
-      <label>MCP URL *</label>
-      <input id="c-url" placeholder="https://example.com/api/mcp" />
-
-      <!-- Auth Type Dropdown & Custom Headers -->
-      <div class="grid-3" style="margin-top:14px">
-        <div>
-          <label>Autentifikatsiya turi</label>
-          <select id="c-auth-type">
-            <option value="none">Autentifikatsiyasiz (Ochiq)</option>
-            <option value="oauth">OAuth 2.1 (Avtomatik ulash)</option>
-            <option value="bearer">Bearer Token (Authorization)</option>
-            <option value="api-key">API Key (X-API-Key)</option>
-            <option value="custom">Boshqa maxsus header</option>
-          </select>
-        </div>
-        <div>
-          <label>Auth header nomi</label>
-          <input id="c-h" placeholder="Authorization" />
-        </div>
-        <div>
-          <label>Header qiymati / Token</label>
-          <input id="c-v" placeholder="Bearer ..." />
-        </div>
-      </div>
-
-      <div style="margin-top:20px;display:flex;justify-content:flex-end">
-        <button class="ok" id="add-btn" style="padding:10px 22px">
-          ${icon("plus")} Connector Qo'shish
-        </button>
+    <div class="workspace-tabs-wrap">
+      <div class="workspace-tabs" role="tablist" aria-label="MCP Hub bo'limlari">
+        ${tabsMeta.map(t => `
+          <button
+            type="button"
+            class="ws-tab ${activeTab === t.id ? "active" : ""}"
+            role="tab"
+            id="tab-${t.id}"
+            aria-selected="${activeTab === t.id ? "true" : "false"}"
+            aria-controls="panel-${t.id}"
+            tabindex="${activeTab === t.id ? "0" : "-1"}"
+            data-ws-tab="${t.id}"
+          >
+            ${icon(t.icon)}
+            <span>${escapeHtml(t.label)}</span>
+            ${t.count !== null ? `<span class="ws-tab-count">${escapeHtml(t.count)}</span>` : ""}
+          </button>
+        `).join("")}
       </div>
     </div>
 
-    <!-- Connectorlar Ro'yxati -->
-    <div class="section-gap">
-      <div class="section-head">
-        <div class="section-title">
-          ${icon("tools")} Ulangan Connectorlar (${connectors.length})
-        </div>
-      </div>
-      <div class="connector-list" id="conn-list">
-        ${connectors.length === 0
-          ? `<div class="empty-state">
-              ${icon("tools")}
-              <span>Hozircha birorta ham connector ulanmagan. Yuqoridagi formadan qo'shing.</span>
-            </div>`
-          : connectors.map(c => connectorHtml(c)).join("")}
-      </div>
-    </div>
-
-    <!-- Ulangan AI Ilovalar (OAuth Tokenlar) -->
-    <div class="section-gap">
-      <div class="section-head">
-        <div class="section-title">
-          ${icon("key")} Ulangan AI Ilovalar (OAuth 2.1)
-        </div>
-        <button class="ghost" id="refresh-oauth-tokens" style="font-size:12px;padding:6px 12px">
-          ${icon("refresh")} Yangilash
-        </button>
-      </div>
-      <div class="connector-list" id="oauth-tokens-list">
-        <div class="empty-state">${icon("spinner")} <span>Yuklanmoqda...</span></div>
-      </div>
+    <div class="tab-panel" role="tabpanel" id="panel-${activeTab}" aria-labelledby="tab-${activeTab}">
+      ${panelHtml}
     </div>
   `;
 
-  // Bind Preset Template Dropdown
-  const presetSel = $("c-preset");
-  if (presetSel) {
-    presetSel.onchange = (e) => {
-      const val = e.target.value;
-      if (val === "cmcomputer") {
-        $("c-name").value = "CMComputer";
-        $("c-prefix").value = "cmc";
-        $("c-url").value = "http://127.0.0.1:3847/mcp";
-        $("c-auth-type").value = "bearer";
-        $("c-h").value = "Authorization";
-        $("c-v").value = "Bearer cmc-session-token";
-      } else if (val === "github") {
-        $("c-name").value = "GitHub";
-        $("c-prefix").value = "gh";
-        $("c-url").value = "https://api.github.com/mcp";
-        $("c-auth-type").value = "bearer";
-        $("c-h").value = "Authorization";
-        $("c-v").value = "Bearer ghp_...";
-      } else if (val === "memory") {
-        $("c-name").value = "Memory";
-        $("c-prefix").value = "mem";
-        $("c-url").value = "http://localhost:8080/mcp";
-        $("c-auth-type").value = "none";
-        $("c-h").value = "";
-        $("c-v").value = "";
-      } else if (val === "fetch") {
-        $("c-name").value = "Fetch";
-        $("c-prefix").value = "fetch";
-        $("c-url").value = "http://localhost:8081/mcp";
-        $("c-auth-type").value = "none";
-        $("c-h").value = "";
-        $("c-v").value = "";
+  bindWorkspaceTabs();
+  if (activeTab === "connectors") bindConnectorsTab(connectors);
+  else if (activeTab === "playground") bindPlaygroundTab(connectors);
+  else if (activeTab === "endpoints") bindEndpointsTab(publicMcpUrl);
+  else if (activeTab === "security") bindSecurityTab();
+}
+
+function bindWorkspaceTabs() {
+  const tabBtns = Array.from(document.querySelectorAll("[data-ws-tab]"));
+  tabBtns.forEach((btn, idx) => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.wsTab));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        const nextIdx = (idx + dir + tabBtns.length) % tabBtns.length;
+        const nextBtn = tabBtns[nextIdx];
+        setActiveTab(nextBtn.dataset.wsTab);
+        document.getElementById(`tab-${nextBtn.dataset.wsTab}`)?.focus();
       }
-    };
-  }
-
-  // Bind Auth Type Dropdown
-  const authTypeSel = $("c-auth-type");
-  if (authTypeSel) {
-    authTypeSel.onchange = (e) => {
-      const val = e.target.value;
-      const hEl = $("c-h");
-      const vEl = $("c-v");
-      hEl.disabled = val === "oauth";
-      vEl.disabled = val === "oauth";
-      if (val === "none") {
-        hEl.value = "";
-        vEl.value = "";
-      } else if (val === "oauth") {
-        hEl.value = "";
-        vEl.value = "";
-        hEl.placeholder = "OAuth avtomatik boshqaradi";
-        vEl.placeholder = "Qo'shilgach OAuth oynasi ochiladi";
-      } else if (val === "bearer") {
-        hEl.placeholder = "Authorization";
-        vEl.placeholder = "Bearer ...";
-        hEl.value = "Authorization";
-        if (!vEl.value.startsWith("Bearer ")) {
-          vEl.value = "Bearer ";
-        }
-      } else if (val === "api-key") {
-        hEl.placeholder = "X-API-Key";
-        vEl.placeholder = "...";
-        hEl.value = "X-API-Key";
-      } else {
-        hEl.placeholder = "Authorization";
-        vEl.placeholder = "Qiymat";
-      }
-    };
-  }
-
-  $("refresh-oauth-tokens")?.addEventListener("click", loadOAuthTokens);
-  loadOAuthTokens();
-
-  $("copy-url").onclick = async () => {
-    await navigator.clipboard.writeText(url);
-    const btn = $("copy-url");
-    btn.innerHTML = `${icon("check")} Nusxalandi!`;
-    setTimeout(() => {
-      btn.innerHTML = `${icon("copy")} Nusxa`;
-    }, 2000);
-    toast("URL buferga nusxalandi", "ok");
-  };
-
-  $("add-btn").onclick = addConnector;
-
-  document.querySelectorAll(".connector-item").forEach(el => {
-    const id = el.dataset.id;
-    const connector = connectors.find(x => x.id === id);
-    if (!connector) return;
-    el.querySelector("[data-act=oauth]").onclick = () => startConnectorOAuth(id);
-    el.querySelector("[data-act=test]").onclick = () => testConnector(el, id);
-    el.querySelector("[data-act=tools]").onclick = () => openToolsEditor(connector);
-    el.querySelector("[data-act=edit]").onclick = () => openConnectorEditor(connector);
-    el.querySelector("[data-act=toggle]").onclick = () => toggleConnector(connector);
-    el.querySelector("[data-act=del]").onclick = () => deleteConnector(id);
-  });
-}
-
-function connectorHtml(c) {
-  const isEnabled = c.enabled !== false;
-  return `
-    <div class="connector-item ${isEnabled ? 'active' : ''}" data-id="${c.id}">
-      <div class="connector-header">
-        <span class="connector-name">
-          ${escapeHtml(c.name)}
-        </span>
-        <span class="badge ${isEnabled ? 'on' : 'off'}">
-          ${isEnabled ? `${icon("check")} faol` : `${icon("power")} to'xtatilgan`}
-        </span>
-        <span class="prefix-tag">${escapeHtml(c.prefix)}__</span>
-      </div>
-      <div class="connector-url">
-        ${icon("link")}
-        <span>${escapeHtml(c.url)}</span>
-      </div>
-      <div class="connector-actions">
-        <button class="secondary" data-act="oauth" style="font-size:12px;padding:6px 13px">${c.oauth?.connected ? "OAuth ✓" : "OAuth ulash"}</button>
-        <button class="ghost" data-act="test" style="font-size:12px;padding:6px 13px">
-          ${icon("play")} Test
-        </button>
-        <button class="secondary" data-act="tools" style="font-size:12px;padding:6px 13px">
-          ${icon("tools")} Toollar
-        </button>
-        <button class="secondary" data-act="edit" style="font-size:12px;padding:6px 13px">
-          ${icon("edit")} Tahrirlash
-        </button>
-        <button class="secondary" data-act="toggle" style="font-size:12px;padding:6px 13px">
-          ${icon("power")} ${isEnabled ? "O'chirish" : "Yoqish"}
-        </button>
-        <button class="danger" data-act="del" style="font-size:12px;padding:6px 13px">
-          ${icon("trash")} O'chirish
-        </button>
-      </div>
-      <div class="connector-result" id="res-${c.id}"></div>
-    </div>`;
-}
-
-function escapeHtml(v) {
-  return String(v || "")
-    .replaceAll("&","&amp;").replaceAll("<","&lt;")
-    .replaceAll(">","&gt;").replaceAll('"',"&quot;");
-}
-
-async function testConnector(el, id) {
-  const res = $(`res-${id}`);
-  res.className = "connector-result visible";
-  res.innerHTML = `${icon("spinner")} <span>Tekshirilmoqda...</span>`;
-  try {
-    const data = await authApi(`/api/account/${state.accountId}/connectors/${id}/test`, { method: "POST", body: "{}" });
-    res.className = "connector-result visible";
-    if (data.ok) {
-      res.innerHTML = `${icon("check")} <span>Muvaffaqiyatli: ${data.count} tool mavjud (${(data.tools||[]).slice(0,6).join(", ")})</span>`;
-    } else {
-      res.classList.add("err");
-      res.innerHTML = `${icon("alert")} <span>Xatolik: ${escapeHtml(data.error)}</span>`;
-    }
-  } catch(err) {
-    res.className = "connector-result visible err";
-    res.innerHTML = `${icon("alert")} <span>${escapeHtml(err.message)}</span>`;
-  }
-}
-
-async function toggleConnector(connector) {
-  await authApi(`/api/account/${state.accountId}/connectors/${connector.id}`, {
-    method: "PUT",
-    body: JSON.stringify({ ...connector, enabled: connector.enabled === false }),
-  });
-  await loadAccount();
-}
-
-async function deleteConnector(id) {
-  if (!confirm("Ushbu connectorni rostdan ham o'chirmoqchimisiz?")) return;
-  await authApi(`/api/account/${state.accountId}/connectors/${id}`, { method: "DELETE", body: "{}" });
-  toast("Connector o'chirildi", "ok");
-  await loadAccount();
-}
-
-async function registerAccount() {
-  const username = $("reg-user").value.trim();
-  const password = $("reg-pass").value;
-  if (!username || !password) { toast("Username va parol kiriting", "err"); return; }
-  try {
-    const data = await api("/api/register", { method: "POST", body: JSON.stringify({ username, password }) });
-    state.accountId = data.accountId;
-    state.password = password;
-    state.mcpKey = data.mcpKey;
-    state.username = data.username;
-    saveSession();
-    toast("Hisob muvaffaqiyatli ochildi!", "ok");
-    await loadAccount();
-  } catch(err) { toast(err.message, "err"); }
-}
-
-async function loadOAuthTokens() {
-  const listEl = $("oauth-tokens-list");
-  if (!listEl || !state.accountId || !state.password) return;
-  try {
-    const data = await authApi(`/api/account/${state.accountId}/oauth-tokens`, { method: "POST", body: "{}" });
-    const tokens = data.tokens || [];
-    state.oauthTokens = tokens;
-    if (tokens.length === 0) {
-      listEl.innerHTML = `<div class="empty-state">${icon("key")} <span>Hozircha birorta ham AI ilova OAuth orqali ulanmagan.</span></div>`;
-      return;
-    }
-    listEl.innerHTML = tokens.map(t => `
-      <div class="connector-item active" data-token-id="${escapeHtml(t.tokenId)}">
-        <div class="connector-header">
-          <span class="connector-name">${escapeHtml(t.clientName || "AI Client")}</span>
-          <span class="badge on">${icon("check")} faol</span>
-          <span class="prefix-tag">${escapeHtml((t.scopes || ["mcp"]).join(" "))}</span>
-        </div>
-        <div class="connector-url" style="font-size:12px">
-          <span>Yaratilgan: ${escapeHtml(new Date(t.createdAt).toLocaleString())} • Tugashi: ${escapeHtml(t.expiresAt ? new Date(t.expiresAt).toLocaleString() : "—")}</span>
-        </div>
-        <div class="connector-actions">
-          <button class="danger" data-revoke-token="${escapeHtml(t.tokenId)}" style="font-size:12px;padding:6px 13px">
-            ${icon("trash")} Ulanishni bekor qilish
-          </button>
-        </div>
-      </div>
-    `).join("");
-    listEl.querySelectorAll("[data-revoke-token]").forEach(btn => {
-      btn.onclick = async () => {
-        if (!confirm("Ushbu AI ilova ruxsatini bekor qilmoqchimisiz?")) return;
-        try {
-          await authApi(`/api/account/${state.accountId}/oauth-tokens/${btn.dataset.revokeToken}`, {
-            method: "DELETE",
-            body: "{}",
-          });
-          toast("Token bekor qilindi", "ok");
-          await loadOAuthTokens();
-        } catch (err) { toast(err.message, "err"); }
-      };
     });
-  } catch (err) {
-    listEl.innerHTML = `<div class="connector-result visible err">${icon("alert")} <span>${escapeHtml(err.message)}</span></div>`;
-  }
+  });
 }
 
-async function doLogin() {
-  const username = $("login-user").value.trim();
-  const password = $("login-pass").value;
-  if (!username || !password) { toast("Username va parol kiriting", "err"); return; }
-  try {
-    const data = await api("/api/login", { method: "POST", body: JSON.stringify({ username, password }) });
-    state.accountId = data.accountId;
-    state.password = password;
-    state.mcpKey = data.mcpKey;
-    state.username = data.username;
-    saveSession();
-    if (await maybeCompleteOAuth()) return;
-    state.account = data;
-    renderDash();
-  } catch(err) { toast(err.message, "err"); }
+function renderConnectorsTab(a, connectors, enabledCount) {
+  const presets = [
+    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "none" },
+    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "none" },
+    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "none" },
+    { name: "MRsecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "none" },
+    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "none" },
+    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "none" },
+    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "none" },
+    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "none" },
+    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "none" },
+  ];
+
+  const listHtml = connectors.length
+    ? connectors.map(c => {
+        const isOAuth = c.authType === "oauth";
+        const oauthReady = isOAuth && Boolean(c.oauthConnected);
+        let authBadge = `<span class="badge">Public / None</span>`;
+        if (isOAuth) {
+          authBadge = oauthReady
+            ? `<span class="badge on">OAuth ✓</span>`
+            : `<span class="badge off">OAuth Kutilmoqda</span>`;
+        } else if (c.authType === "bearer") {
+          authBadge = `<span class="badge cyan">Bearer Token</span>`;
+        } else if (c.authType === "header") {
+          authBadge = `<span class="badge cyan">${escapeHtml(c.authHeader || "Custom Header")}</span>`;
+        }
+
+        const overrideCount = Object.keys(c.toolOverrides || {}).length;
+        const customCount = Array.isArray(c.customTools) ? c.customTools.length : 0;
+
+        return `
+          <div class="connector-item ${c.enabled !== false ? "active" : ""}">
+            <div class="connector-header">
+              <div>
+                <div class="connector-name">
+                  <span>${escapeHtml(c.name)}</span>
+                  <span class="prefix-tag">${escapeHtml(c.prefix)}__*</span>
+                  <span class="badge ${c.enabled !== false ? "on" : "off"}">${c.enabled !== false ? "Faol" : "O'chiq"}</span>
+                  ${authBadge}
+                  ${overrideCount ? `<span class="badge cyan">${overrideCount} override</span>` : ""}
+                  ${customCount ? `<span class="badge custom">+${customCount} custom</span>` : ""}
+                </div>
+                <div class="connector-url">${escapeHtml(c.url)}</div>
+              </div>
+              <div class="connector-actions">
+                ${isOAuth ? `<button class="${oauthReady ? "secondary" : "primary"} small" data-oauth="${escapeHtml(c.id)}">${icon("key")} ${oauthReady ? "Qayta ulash" : "OAuth Ulash"}</button>` : ""}
+                <button class="secondary small" data-test="${escapeHtml(c.id)}">${icon("play")} Test</button>
+                <button class="secondary small" data-inspect="${escapeHtml(c.id)}" title="Playground da ochish">${icon("terminal")} Inspect</button>
+                <button class="secondary small" data-tools="${escapeHtml(c.id)}">${icon("tools")} Toollar</button>
+                <button class="secondary small" data-edit="${escapeHtml(c.id)}">${icon("edit")} Tahrirlash</button>
+                <button class="secondary small" data-toggle="${escapeHtml(c.id)}">${icon("power")} ${c.enabled !== false ? "O'chirish" : "Yoqish"}</button>
+                <button class="danger small" data-del="${escapeHtml(c.id)}" title="O'chirish">${icon("trash")}</button>
+              </div>
+            </div>
+            <pre class="connector-result" id="res-${escapeHtml(c.id)}"></pre>
+          </div>
+        `;
+      }).join("")
+    : `<div class="empty-state">Hozircha ulangan connector yo'q. Pastdagi forma yoki tezkor shablonlar orqali birinchi MCP serveringizni qo'shing.</div>`;
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">${icon("link")} Ulangan MCP Connectorlar (${enabledCount}/${connectors.length})</div>
+        <button class="secondary small" id="refresh-account-btn">${icon("refresh")} Yangilash</button>
+      </div>
+      <div class="meta-row" style="margin-top:0;margin-bottom:16px">
+        <div class="meta-item">Foydalanuvchi<span class="val">${escapeHtml(a.username)}</span></div>
+        <div class="meta-item">Saqlash<span class="val">${escapeHtml(a.storage || "memory")}</span></div>
+        <div class="meta-item">Xavfsizlik<span class="val" style="color:var(--emerald)">OAuth 2.1 + PKCE</span></div>
+      </div>
+      <div class="connector-list">${listHtml}</div>
+    </div>
+
+    <div class="card section-gap">
+      <div class="card-header">
+        <div class="card-title">${icon("plus")} Yangi MCP Connector Qo'shish</div>
+      </div>
+      <div class="toolbar-row" style="margin-bottom:14px">
+        <div class="filter-pills">
+          ${presets.map((p, idx) => `
+            <button type="button" class="pill-btn" data-preset="${idx}">+ ${escapeHtml(p.name)}</button>
+          `).join("")}
+        </div>
+      </div>
+      <div class="grid-3">
+        <div>
+          <label for="c-name">Connector Nomi</label>
+          <input id="c-name" placeholder="Masalan: LifeMR" />
+        </div>
+        <div>
+          <label for="c-prefix">Tool Prefiksi</label>
+          <input id="c-prefix" placeholder="Masalan: lifemr" />
+        </div>
+        <div>
+          <label for="c-url">MCP Server URL (toza public URL)</label>
+          <input id="c-url" placeholder="https://lifemr.vercel.app/api/mcp" />
+        </div>
+      </div>
+      <div class="grid-3" style="margin-top:12px">
+        <div>
+          <label for="c-auth">Autentifikatsiya Turi</label>
+          <select id="c-auth">
+            <option value="none">Yo'q (Public / OAuth Discovery)</option>
+            <option value="oauth">OAuth 2.1 + PKCE (Dynamic Client)</option>
+            <option value="bearer">Bearer Token</option>
+            <option value="header">Maxsus HTTP Header</option>
+          </select>
+        </div>
+        <div id="c-header-wrap" style="display:none">
+          <label for="c-header">Header Nomi</label>
+          <input id="c-header" placeholder="X-API-Key" />
+        </div>
+        <div id="c-val-wrap" style="display:none">
+          <label for="c-val">Token / Secret Qiymati</label>
+          <input id="c-val" type="password" placeholder="••••••••••••" />
+        </div>
+      </div>
+      <div style="margin-top:16px;display:flex;justify-content:flex-end">
+        <button class="primary" id="add-connector">${icon("plus")} Connector Qo'shish</button>
+      </div>
+    </div>
+  `;
 }
 
-async function loadAccount() {
-  if (isOAuthRoute()) {
-    renderOAuthStatusCard("OAuth so'rovi tekshirilmoqda...", "Client ma'lumotlari yuklanmoqda...");
-    const valid = await verifyOAuthRequest();
-    if (!valid) {
-      renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
-      return;
-    }
-    if (!state.accountId || !state.password || !state.username) {
-      renderAuth();
-      return;
+function bindConnectorsTab(connectors) {
+  const presets = [
+    { name: "LifeMR", prefix: "lifemr", url: "https://lifemr.vercel.app/api/mcp", authType: "none" },
+    { name: "MRDrive", prefix: "mrdrive", url: "https://mrdrive.vercel.app/api/mcp", authType: "none" },
+    { name: "ClaudeSkills", prefix: "claudeskills", url: "https://claude-skills-mr.vercel.app/mcp", authType: "none" },
+    { name: "MRsecret", prefix: "mrsecret", url: "https://mrsecret.vercel.app/api/mcp", authType: "none" },
+    { name: "CMComputer", prefix: "cmc", url: "https://cmcomputer.vercel.app/mcp", authType: "none" },
+    { name: "AuxACCloud", prefix: "auxac", url: "https://aux-ac-cloud.vercel.app/mcp", authType: "none" },
+    { name: "CMMGH", prefix: "cmmgh", url: "https://cmmgh.vercel.app/mcp", authType: "none" },
+    { name: "CommandHistory", prefix: "cmhistory", url: "https://command-history.vercel.app/api/mcp", authType: "none" },
+    { name: "SayDo", prefix: "saydo", url: "https://saydo-relay.vercel.app/api/mcp", authType: "none" },
+  ];
+
+  $("refresh-account-btn")?.addEventListener("click", () => loadAccount().then(() => toast("Ma'lumotlar yangilandi", "ok")));
+
+  document.querySelectorAll("[data-preset]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = presets[Number(btn.dataset.preset)];
+      if (!p) return;
+      $("c-name").value = p.name;
+      $("c-prefix").value = p.prefix;
+      $("c-url").value = p.url;
+      $("c-auth").value = p.authType;
+      $("c-auth").dispatchEvent(new Event("change"));
+      toast(`${p.name} shabloni to'ldirildi`, "ok");
+    });
+  });
+
+  $("c-auth")?.addEventListener("change", () => {
+    const t = $("c-auth").value;
+    $("c-header-wrap").style.display = t === "header" ? "" : "none";
+    $("c-val-wrap").style.display = (t === "bearer" || t === "header") ? "" : "none";
+  });
+
+  $("add-connector")?.addEventListener("click", async () => {
+    const name = $("c-name").value.trim();
+    const prefix = $("c-prefix").value.trim();
+    const url = $("c-url").value.trim();
+    const authType = $("c-auth").value;
+    const authHeader = $("c-header")?.value.trim() || "";
+    const authValue = $("c-val")?.value.trim() || "";
+    if (!name || !prefix || !url) return toast("Nom, prefiks va URL majburiy", "err");
+    if (/[?&](token|k|MCP_AUTH_TOKEN)=/i.test(url)) {
+      return toast("URL oxiriga ?token= yoki ?k= qo'shmang, toza public URL kiriting", "err");
     }
     try {
-      await maybeCompleteOAuth();
-      return;
+      await authApi(`/api/account/${state.accountId}/connectors`, {
+        method: "POST",
+        body: JSON.stringify({ name, prefix, url, authType, authHeader, authValue }),
+      });
+      toast(`${name} qo'shildi`, "ok");
+      await loadAccount();
     } catch (err) {
-      if (err.status === 401 || /parol|hisob topilmadi|noto'g'ri/i.test(err.message || "")) {
-        state.account = null;
-        state.accountId = "";
-        state.password = "";
-        state.username = "";
-        state.mcpKey = "";
-        clearSession();
-        oauthContext.status = "ready";
-        toast("Qaytadan hisobingizga kiring", "err");
-        renderAuth();
-      } else {
-        oauthContext.status = "error";
-        oauthContext.error = err.message || "OAuth ruxsat berishda xatolik";
-        renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
-      }
-      return;
+      toast(err.message || "Connector qo'shishda xatolik", "err");
     }
-  }
+  });
 
-  if (!state.accountId || !state.password) { renderAuth(); return; }
-  try {
-    const account = await authApi(`/api/account/${state.accountId}`, { method: "POST", body: "{}" });
-    state.account = account;
-    state.mcpKey = account.mcpKey;
-    state.username = account.username;
-    saveSession();
-    renderDash();
-  } catch (err) {
-    if (err.status === 401 || /parol|hisob topilmadi|noto'g'ri/i.test(err.message || "")) {
-      state.account = null;
-      renderAuth();
-    } else {
-      toast(err.message || "Yuklashda xato", "err");
-      if (state.account) renderDash();
-      else renderAuth();
-    }
-  }
-}
+  document.querySelectorAll("[data-oauth]").forEach(btn => {
+    btn.addEventListener("click", () => startConnectorOAuth(btn.dataset.oauth));
+  });
 
-async function addConnector() {
-  const name = $("c-name").value.trim();
-  const url = $("c-url").value.trim();
-  if (!name || !url) { toast("Nom va URL kiritilishi shart", "err"); return; }
-  const selAuth = $("c-auth-type")?.value || "none";
-  const authType = selAuth === "oauth" ? "oauth" : selAuth === "none" ? "none" : "header";
-  try {
-    const created = await authApi(`/api/account/${state.accountId}/connectors`, {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        prefix: $("c-prefix").value.trim(),
-        url,
-        authType,
-        authHeader: authType === "header" ? $("c-h").value.trim() : "",
-        authValue: authType === "header" ? $("c-v").value.trim() : "",
-      }),
+  document.querySelectorAll("[data-inspect]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.playground.connectorId = btn.dataset.inspect;
+      state.playground.selectedTool = "";
+      state.playground.lastRequest = null;
+      state.playground.lastResponse = null;
+      setActiveTab("playground");
+      fetchPlaygroundTools(btn.dataset.inspect, false);
     });
-    $("c-name").value = ""; $("c-prefix").value = "";
-    $("c-url").value = ""; $("c-h").value = ""; $("c-v").value = "";
-    if ($("c-auth-type")) $("c-auth-type").value = "none";
-    $("c-h").disabled = false; $("c-v").disabled = false;
-    toast("Connector qo'shildi", "ok");
-    await loadAccount();
-    if (authType === "oauth" && created?.id) {
-      await startConnectorOAuth(created.id);
-    }
-  } catch(err) { toast(err.message, "err"); }
+  });
+
+  document.querySelectorAll("[data-test]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.test;
+      const out = $(`res-${id}`);
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `${icon("spinner")} Tekshirilmoqda...`;
+      if (out) {
+        out.className = "connector-result visible";
+        out.textContent = "Ulanish va tools/list tekshirilmoqda...";
+      }
+      const t0 = performance.now();
+      try {
+        const res = await authApi(`/api/account/${state.accountId}/connectors/${id}/test`, {
+          method: "POST",
+          body: "{}",
+        });
+        const ms = Math.round(performance.now() - t0);
+        if (out) {
+          out.className = `connector-result visible ${res.ok ? "" : "err"}`;
+          out.textContent = JSON.stringify({ latencyMs: ms, ...res }, null, 2);
+        }
+        toast(res.ok ? `Muvaffaqiyatli (${res.count || 0} ta tool, ${ms}ms)` : (res.error || "Test xatosi"), res.ok ? "ok" : "err");
+      } catch (err) {
+        if (out) {
+          out.className = "connector-result visible err";
+          out.textContent = err.message || "Ulanish xatosi";
+        }
+        toast(err.message || "Test xatosi", "err");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-tools]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const c = connectors.find(x => x.id === btn.dataset.tools);
+      if (c) openToolsEditor(c);
+    });
+  });
+
+  document.querySelectorAll("[data-edit]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const c = connectors.find(x => x.id === btn.dataset.edit);
+      if (c) openConnectorEditor(c);
+    });
+  });
+
+  document.querySelectorAll("[data-toggle]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const c = connectors.find(x => x.id === btn.dataset.toggle);
+      if (!c) return;
+      try {
+        await authApi(`/api/account/${state.accountId}/connectors/${c.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: c.enabled === false }),
+        });
+        toast(c.enabled === false ? "Connector yoqildi" : "Connector o'chirildi", "ok");
+        await loadAccount();
+      } catch (err) {
+        toast(err.message || "Holatni o'zgartirib bo'lmadi", "err");
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-del]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const c = connectors.find(x => x.id === btn.dataset.del);
+      if (!c || !confirm(`"${c.name}" connectorini o'chirishni tasdiqlaysizmi?`)) return;
+      try {
+        await authApi(`/api/account/${state.accountId}/connectors/${c.id}`, { method: "DELETE" });
+        toast("Connector o'chirildi", "ok");
+        await loadAccount();
+      } catch (err) {
+        toast(err.message || "O'chirishda xatolik", "err");
+      }
+    });
+  });
 }
 
-/* ---------- Modal Framework ---------- */
-function openModal(title, bodyHtml, extraClass = "") {
-  closeModal();
-  const wrap = document.createElement("div");
-  wrap.className = "modal-backdrop";
-  wrap.id = "modal";
-  wrap.innerHTML = `
-    <div class="modal ${extraClass}" role="dialog" aria-modal="true">
-      <div class="modal-head">
-        <div class="modal-title">${title}</div>
-        <button class="ghost modal-close" data-act="close" style="font-size:12px;padding:6px 12px">
-          ${icon("x")} Yopish
-        </button>
+function renderPlaygroundTab(connectors) {
+  const pg = state.playground;
+  const activeConn = connectors.find(c => c.id === pg.connectorId) || connectors[0] || null;
+  if (activeConn && pg.connectorId !== activeConn.id) {
+    pg.connectorId = activeConn.id;
+  }
+  const tools = activeConn ? (pg.toolsByConnector[activeConn.id] || []).filter(t => t.exposedName) : [];
+  const selectedToolObj = tools.find(t => t.exposedName === pg.selectedTool) || tools[0] || null;
+
+  return `
+    <div class="playground-grid">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">${icon("terminal")} Live JSON-RPC Inspector</div>
+          <button class="secondary small" id="pg-refresh-tools" ${!activeConn ? "disabled" : ""}>${icon("refresh")} Toollarni yuklash</button>
+        </div>
+
+        ${!connectors.length ? `<div class="empty-state">Avval Connectors bo'limida kamida bitta MCP connector qo'shing.</div>` : `
+          <div class="grid-2">
+            <div>
+              <label for="pg-connector">MCP Connector</label>
+              <select id="pg-connector">
+                ${connectors.map(c => `
+                  <option value="${escapeHtml(c.id)}" ${activeConn?.id === c.id ? "selected" : ""}>
+                    ${escapeHtml(c.name)} (${escapeHtml(c.prefix)})
+                  </option>
+                `).join("")}
+              </select>
+            </div>
+            <div>
+              <label for="pg-tool">Tool (${tools.length} ta)</label>
+              <select id="pg-tool" ${!tools.length ? "disabled" : ""}>
+                ${tools.length
+                  ? tools.map(t => `<option value="${escapeHtml(t.exposedName)}" ${selectedToolObj?.exposedName === t.exposedName ? "selected" : ""}>${escapeHtml(t.exposedName)}</option>`).join("")
+                  : `<option value="">Toollar ro'yxati yuklanmoqda...</option>`
+                }
+              </select>
+            </div>
+          </div>
+
+          ${selectedToolObj ? `
+            <p class="hint" style="margin-top:10px;margin-bottom:0">
+              <strong style="color:var(--text)">${escapeHtml(selectedToolObj.exposedName)}</strong>
+              ${selectedToolObj.description ? ` &mdash; ${escapeHtml(selectedToolObj.description)}` : ""}
+            </p>
+          ` : ""}
+
+          <div style="margin-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <label for="pg-args" style="margin:0">Arguments (JSON Object)</label>
+              <button type="button" class="secondary small" id="pg-sample-args" ${!selectedToolObj ? "disabled" : ""}>Namuna JSON</button>
+            </div>
+            <textarea id="pg-args" class="mono" style="min-height:150px">${escapeHtml(pg.argsJson || "{}")}</textarea>
+          </div>
+
+          <div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end">
+            <button class="primary" id="pg-run" ${pg.running || !selectedToolObj ? "disabled" : ""}>
+              ${pg.running ? `${icon("spinner")} Bajarilmoqda...` : `${icon("play")} Run tools/call`}
+            </button>
+          </div>
+        `}
       </div>
-      <div class="modal-body" id="modal-body">${bodyHtml}</div>
-    </div>`;
-  wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) closeModal(); });
-  wrap.querySelector("[data-act=close]").onclick = closeModal;
-  document.body.appendChild(wrap);
-  document.body.classList.add("modal-open");
-  return wrap;
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">${icon("code")} JSON-RPC Request &amp; Response</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            ${pg.lastStatus !== null ? `<span class="badge ${pg.lastOk ? "on" : "off"}">HTTP ${pg.lastStatus}</span>` : ""}
+            ${pg.lastLatencyMs !== null ? `<span class="badge cyan">${pg.lastLatencyMs} ms</span>` : ""}
+          </div>
+        </div>
+
+        <div class="code-panel" style="margin-bottom:14px">
+          <div class="code-panel-head">
+            <span>JSON-RPC 2.0 Request Payload</span>
+            <button type="button" class="secondary small" id="pg-copy-req">${icon("copy")} Nusxa</button>
+          </div>
+          <pre id="pg-req-out">${escapeHtml(pg.lastRequest ? JSON.stringify(pg.lastRequest, null, 2) : JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: selectedToolObj?.exposedName || "connector__tool_name",
+              arguments: {}
+            }
+          }, null, 2))}</pre>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-panel-head">
+            <span>JSON-RPC 2.0 Response Payload</span>
+            <button type="button" class="secondary small" id="pg-copy-res">${icon("copy")} Nusxa</button>
+          </div>
+          <pre id="pg-res-out" style="${pg.lastOk === false ? "color:#fca5a5" : ""}">${escapeHtml(pg.lastResponse ? JSON.stringify(pg.lastResponse, null, 2) : "// Natijani ko'rish uchun 'Run tools/call' tugmasini bosing")}</pre>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
-function closeModal() {
-  const m = $("modal");
-  if (m) m.remove();
-  document.body.classList.remove("modal-open");
+function bindPlaygroundTab(connectors) {
+  const pg = state.playground;
+  if (pg.connectorId && !pg.toolsByConnector[pg.connectorId] && connectors.length) {
+    fetchPlaygroundTools(pg.connectorId, false);
+  }
+
+  $("pg-connector")?.addEventListener("change", () => {
+    pg.connectorId = $("pg-connector").value;
+    pg.selectedTool = "";
+    pg.lastRequest = null;
+    pg.lastResponse = null;
+    pg.lastStatus = null;
+    pg.lastLatencyMs = null;
+    fetchPlaygroundTools(pg.connectorId, false);
+    renderDash();
+  });
+
+  $("pg-refresh-tools")?.addEventListener("click", () => {
+    if (pg.connectorId) fetchPlaygroundTools(pg.connectorId, true);
+  });
+
+  $("pg-tool")?.addEventListener("change", () => {
+    pg.selectedTool = $("pg-tool").value;
+    const tools = pg.toolsByConnector[pg.connectorId] || [];
+    const obj = tools.find(t => t.exposedName === pg.selectedTool);
+    if (obj) pg.argsJson = buildSampleArgsFromTool(obj);
+    renderDash();
+  });
+
+  $("pg-args")?.addEventListener("input", () => {
+    pg.argsJson = $("pg-args").value;
+  });
+
+  $("pg-sample-args")?.addEventListener("click", () => {
+    const tools = pg.toolsByConnector[pg.connectorId] || [];
+    const obj = tools.find(t => t.exposedName === pg.selectedTool);
+    if (obj) {
+      pg.argsJson = buildSampleArgsFromTool(obj);
+      renderDash();
+    }
+  });
+
+  $("pg-copy-req")?.addEventListener("click", () => copyText($("pg-req-out")?.textContent || "", "Request nusxalandi"));
+  $("pg-copy-res")?.addEventListener("click", () => copyText($("pg-res-out")?.textContent || "", "Response nusxalandi"));
+
+  $("pg-run")?.addEventListener("click", async () => {
+    const connId = pg.connectorId;
+    const toolName = pg.selectedTool;
+    if (!connId || !toolName) return;
+    let parsedArgs = {};
+    try {
+      const raw = ($("pg-args")?.value || "{}").trim();
+      parsedArgs = raw ? JSON.parse(raw) : {};
+      if (!parsedArgs || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+        throw new Error("Arguments JSON object ({...}) bo'lishi kerak");
+      }
+      pg.argsJson = JSON.stringify(parsedArgs, null, 2);
+    } catch (err) {
+      return toast(`JSON xatosi: ${err.message}`, "err");
+    }
+
+    const tools = pg.toolsByConnector[connId] || [];
+    const toolObj = tools.find(t => t.exposedName === toolName);
+    const upstreamToolName = toolObj?.name || toolName;
+
+    pg.running = true;
+    pg.lastRequest = {
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name: toolName, arguments: parsedArgs },
+    };
+    renderDash();
+
+    const t0 = performance.now();
+    try {
+      const res = await fetch(`/api/account/${state.accountId}/connectors/${connId}/tools/call`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Hub-Password": state.password,
+        },
+        body: JSON.stringify({ tool: upstreamToolName, arguments: parsedArgs }),
+      });
+      const data = await res.json().catch(() => ({}));
+      pg.lastLatencyMs = Math.round(performance.now() - t0);
+      pg.lastStatus = res.status;
+      pg.lastOk = Boolean(res.ok && data.ok);
+      pg.lastResponse = data.ok
+        ? { jsonrpc: "2.0", id: pg.lastRequest.id, result: data.result }
+        : { jsonrpc: "2.0", id: pg.lastRequest.id, error: { code: -32000, message: data.error || "Tool call failed" } };
+      toast(pg.lastOk ? `Tool bajarildi (${pg.lastLatencyMs} ms)` : (data.error || "Xatolik"), pg.lastOk ? "ok" : "err");
+    } catch (err) {
+      pg.lastLatencyMs = Math.round(performance.now() - t0);
+      pg.lastStatus = 500;
+      pg.lastOk = false;
+      pg.lastResponse = { jsonrpc: "2.0", id: pg.lastRequest.id, error: { code: -32603, message: err.message } };
+      toast(err.message || "Tarmoq xatosi", "err");
+    } finally {
+      pg.running = false;
+      renderDash();
+    }
+  });
 }
 
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+function renderEndpointsTab(publicMcpUrl) {
+  const origin = location.origin;
+  const activeClient = state.endpointClientTab || "claude";
 
-/* ---------- Connector tahrirlash oynasi ---------- */
-function openConnectorEditor(c) {
-  const curAuthType = c.authType || (c.oauth?.connected ? "oauth" : (c.authHeader && c.authValue ? "header" : "none"));
-  const m = openModal(`Tahrirlash: ${escapeHtml(c.name)}`, `
-    <div class="grid-2">
-      <div><label>Nomi</label><input id="e-name" value="${escapeHtml(c.name)}" /></div>
-      <div><label>Prefix</label><input id="e-prefix" value="${escapeHtml(c.prefix)}" /></div>
-    </div>
-    <label>MCP URL</label>
-    <input id="e-url" value="${escapeHtml(c.url)}" />
-    <label style="margin-top:12px">Autentifikatsiya turi</label>
-    <select id="e-auth-type">
-      <option value="none" ${curAuthType === "none" ? "selected" : ""}>Autentifikatsiyasiz (Ochiq)</option>
-      <option value="oauth" ${curAuthType === "oauth" ? "selected" : ""}>OAuth 2.1</option>
-      <option value="header" ${curAuthType === "header" ? "selected" : ""}>Header / Token</option>
-    </select>
-    <div class="grid-2" id="e-header-row" style="margin-top:8px;${curAuthType === "header" ? "" : "display:none"}">
-      <div><label>Auth Header</label><input id="e-h" value="${escapeHtml(c.authHeader || "")}" placeholder="Authorization" /></div>
-      <div><label>Header Qiymati</label><input id="e-v" value="${escapeHtml(c.authValue || "")}" placeholder="Bearer ..." /></div>
-    </div>
-    <label class="check-row"><input type="checkbox" id="e-enabled" ${c.enabled === false ? "" : "checked"} /> Faol (Yoqilgan)</label>
-    <p class="hint">Prefix o'zgarsa, Claude ko'radigan tool nomlari ham o'zgaradi (masalan: prefix__tool).</p>
-    <div style="margin-top:18px;display:flex;gap:10px">
-      <button class="ok" id="e-save">${icon("save")} Saqlash</button>
-      <button class="ghost" data-act="cancel">${icon("x")} Bekor qilish</button>
-    </div>`);
-  $("e-auth-type").onchange = (e) => {
-    $("e-header-row").style.display = e.target.value === "header" ? "" : "none";
+  const clientConfigs = {
+    claude: {
+      title: "Claude Desktop (claude_desktop_config.json)",
+      code: JSON.stringify({
+        mcpServers: {
+          "mcp-hub": {
+            command: "npx",
+            args: ["-y", "mcp-remote", publicMcpUrl]
+          }
+        }
+      }, null, 2),
+    },
+    cursor: {
+      title: "Cursor (.cursor/mcp.json)",
+      code: JSON.stringify({
+        mcpServers: {
+          "mcp-hub": {
+            url: publicMcpUrl
+          }
+        }
+      }, null, 2),
+    },
+    vscode: {
+      title: "VS Code (.vscode/mcp.json)",
+      code: JSON.stringify({
+        servers: {
+          "mcp-hub": {
+            type: "http",
+            url: publicMcpUrl
+          }
+        }
+      }, null, 2),
+    },
+    chatgpt: {
+      title: "ChatGPT / Remote MCP OAuth Connector",
+      code: JSON.stringify({
+        name: "MCP Hub",
+        mcp_server_url: publicMcpUrl,
+        authentication: "OAuth 2.1 + PKCE (Dynamic Client Registration)",
+        authorization_server_metadata: `${origin}/.well-known/oauth-authorization-server`,
+        protected_resource_metadata: `${origin}/.well-known/oauth-protected-resource/mcp`
+      }, null, 2),
+    },
   };
-  m.querySelector("[data-act=cancel]").onclick = closeModal;
-  $("e-save").onclick = async () => {
-    const authType = $("e-auth-type").value;
+
+  const discoveryEndpoints = [
+    { label: "Protected Resource Metadata (RFC 9728)", url: `${origin}/.well-known/oauth-protected-resource/mcp` },
+    { label: "Authorization Server Metadata (RFC 8414)", url: `${origin}/.well-known/oauth-authorization-server` },
+    { label: "Dynamic Client Registration (RFC 7591)", url: `${origin}/api/oauth/register` },
+    { label: "OAuth 2.1 Authorization Endpoint (PKCE S256)", url: `${origin}/oauth/authorize` },
+    { label: "OAuth 2.1 Token Endpoint", url: `${origin}/api/oauth/token` },
+    { label: "OAuth 2.1 Token Revocation (RFC 7009)", url: `${origin}/api/oauth/revoke` },
+  ];
+
+  const curlSnippet = `# 1. Dynamic Client Registration (client_name ixtiyoriy)
+curl -s -X POST "${origin}/api/oauth/register" \\
+  -H "Content-Type: application/json" \\
+  -d '{"redirect_uris":["http://127.0.0.1:8765/callback"]}'
+
+# 2. MCP JSON-RPC initialize (OAuth Bearer token bilan)
+curl -s -X POST "${publicMcpUrl}" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'`;
+
+  const currentCfg = clientConfigs[activeClient] || clientConfigs.claude;
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">${icon("link")} Yagona Public MCP Endpoint (Toza URL)</div>
+        <span class="badge on">Query Token Yo'q &bull; OAuth 2.1</span>
+      </div>
+      <p class="hint" style="margin-top:0">
+        Barcha MCP klientlar (Claude, Cursor, VS Code, ChatGPT) uchun bitta toza endpoint ishlatiladi. URL oxiriga hech qanday <code>?token=</code> yoki <code>?k=</code> qo'shilmaydi.
+      </p>
+      <div class="urlbox">
+        <input id="hub-public-url" readonly value="${escapeHtml(publicMcpUrl)}" />
+        <button class="primary" id="copy-public-url">${icon("copy")} URL Nusxalash</button>
+      </div>
+    </div>
+
+    <div class="endpoints-grid section-gap">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">${icon("code")} AI Client Konfiguratsiyasi</div>
+        </div>
+        <div class="filter-pills" style="margin-bottom:14px">
+          <button type="button" class="pill-btn ${activeClient === "claude" ? "active" : ""}" data-client-tab="claude">Claude Desktop</button>
+          <button type="button" class="pill-btn ${activeClient === "cursor" ? "active" : ""}" data-client-tab="cursor">Cursor</button>
+          <button type="button" class="pill-btn ${activeClient === "vscode" ? "active" : ""}" data-client-tab="vscode">VS Code</button>
+          <button type="button" class="pill-btn ${activeClient === "chatgpt" ? "active" : ""}" data-client-tab="chatgpt">ChatGPT</button>
+        </div>
+        <div class="code-panel">
+          <div class="code-panel-head">
+            <span>${escapeHtml(currentCfg.title)}</span>
+            <button type="button" class="secondary small" id="copy-client-cfg">${icon("copy")} Nusxa</button>
+          </div>
+          <pre id="client-cfg-code">${escapeHtml(currentCfg.code)}</pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">${icon("shield")} OAuth 2.1 Discovery Endpoints</div>
+        </div>
+        <div>
+          ${discoveryEndpoints.map((d, i) => `
+            <div class="discovery-row">
+              <div class="discovery-info">
+                <div class="discovery-label">${escapeHtml(d.label)}</div>
+                <div class="discovery-url">${escapeHtml(d.url)}</div>
+              </div>
+              <button type="button" class="secondary small" data-copy-url="${i}">${icon("copy")} Nusxa</button>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    </div>
+
+    <div class="card section-gap">
+      <div class="card-header">
+        <div class="card-title">${icon("terminal")} Tayyor cURL Misollari</div>
+        <button type="button" class="secondary small" id="copy-curl-btn">${icon("copy")} cURL Nusxalash</button>
+      </div>
+      <div class="code-panel">
+        <pre id="curl-snippet-code">${escapeHtml(curlSnippet)}</pre>
+      </div>
+    </div>
+  `;
+}
+
+function bindEndpointsTab(publicMcpUrl) {
+  const origin = location.origin;
+  const discoveryUrls = [
+    `${origin}/.well-known/oauth-protected-resource/mcp`,
+    `${origin}/.well-known/oauth-authorization-server`,
+    `${origin}/api/oauth/register`,
+    `${origin}/oauth/authorize`,
+    `${origin}/api/oauth/token`,
+    `${origin}/api/oauth/revoke`,
+  ];
+
+  $("copy-public-url")?.addEventListener("click", () => copyText(publicMcpUrl, "Public MCP URL nusxalandi"));
+  $("copy-client-cfg")?.addEventListener("click", () => copyText($("client-cfg-code")?.textContent || "", "Konfiguratsiya nusxalandi"));
+  $("copy-curl-btn")?.addEventListener("click", () => copyText($("curl-snippet-code")?.textContent || "", "cURL nusxalandi"));
+
+  document.querySelectorAll("[data-client-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.endpointClientTab = btn.dataset.clientTab;
+      renderDash();
+    });
+  });
+
+  document.querySelectorAll("[data-copy-url]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const u = discoveryUrls[Number(btn.dataset.copyUrl)];
+      if (u) copyText(u, "Endpoint URL nusxalandi");
+    });
+  });
+}
+
+function renderSecurityTab() {
+  const tokens = state.oauthTokens || [];
+  const rowsHtml = tokens.length
+    ? tokens.map(t => {
+        const created = t.createdAt ? new Date(t.createdAt).toLocaleString() : "Noma'lum";
+        const expires = t.expiresAt ? new Date(t.expiresAt).toLocaleString() : "Cheksiz";
+        return `
+          <div class="connector-item active">
+            <div class="connector-header">
+              <div>
+                <div class="connector-name">
+                  <span>${escapeHtml(t.clientName || "MCP Client")}</span>
+                  <span class="badge on">Faol Token</span>
+                  <span class="prefix-tag">${escapeHtml(t.scopes || "mcp:tools")}</span>
+                </div>
+                <div class="connector-url">
+                  Yaratilgan: ${escapeHtml(created)} &bull; Tugash vaqti: ${escapeHtml(expires)}
+                </div>
+              </div>
+              <div class="connector-actions">
+                <button class="danger small" data-revoke-token="${escapeHtml(t.tokenId)}">${icon("trash")} Revoke</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : `<div class="empty-state">Hozircha faol OAuth 2.1 tokenlar yo'q. Tashqi AI ilova (Claude, Cursor, ChatGPT) OAuth orqali ulanganda shu yerda ko'rinadi.</div>`;
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">${icon("shield")} Ulangan Tashqi AI Ilovalar &amp; OAuth 2.1 Tokenlar (${tokens.length})</div>
+        <button class="secondary small" id="refresh-tokens-btn">${icon("refresh")} Yangilash</button>
+      </div>
+      <p class="hint" style="margin-top:0">
+        Har bir token PKCE (S256) bilan berilgan. Istalgan ilovaning kirish huquqini 1-klik <strong>Revoke</strong> orqali darhol bekor qilishingiz mumkin.
+      </p>
+      <div class="connector-list">${rowsHtml}</div>
+    </div>
+  `;
+}
+
+function bindSecurityTab() {
+  $("refresh-tokens-btn")?.addEventListener("click", () => fetchOAuthTokens().then(() => toast("Tokenlar yangilandi", "ok")));
+  document.querySelectorAll("[data-revoke-token]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const tokenId = btn.dataset.revokeToken;
+      if (!tokenId || !confirm("Ushbu OAuth tokenni bekor qilishni tasdiqlaysizmi?")) return;
+      try {
+        await authApi(`/api/account/${state.accountId}/oauth-tokens/${encodeURIComponent(tokenId)}`, {
+          method: "DELETE",
+          body: JSON.stringify({ _password: state.password }),
+        });
+        toast("OAuth token bekor qilindi", "ok");
+        await fetchOAuthTokens();
+      } catch (err) {
+        toast(err.message || "Tokenni bekor qilishda xatolik", "err");
+      }
+    });
+  });
+}
+
+function openConnectorEditor(c) {
+  openModal(`${c.name} — Tahrirlash`, `
+    <div class="grid-2">
+      <div><label>Nomi</label><input id="ed-name" value="${escapeHtml(c.name)}" /></div>
+      <div><label>Prefiks</label><input id="ed-prefix" value="${escapeHtml(c.prefix)}" /></div>
+    </div>
+    <div style="margin-top:12px"><label>MCP URL (toza public URL)</label><input id="ed-url" value="${escapeHtml(c.url)}" /></div>
+    <div class="grid-2" style="margin-top:12px">
+      <div>
+        <label>Auth turi</label>
+        <select id="ed-auth">
+          <option value="none" ${c.authType === "none" ? "selected" : ""}>Yo'q (Public / OAuth Discovery)</option>
+          <option value="oauth" ${c.authType === "oauth" ? "selected" : ""}>OAuth 2.1 + PKCE</option>
+          <option value="bearer" ${c.authType === "bearer" ? "selected" : ""}>Bearer Token</option>
+          <option value="header" ${c.authType === "header" ? "selected" : ""}>Maxsus Header</option>
+        </select>
+      </div>
+      <div id="ed-header-wrap" style="${c.authType === "header" ? "" : "display:none"}">
+        <label>Header nomi</label>
+        <input id="ed-header" value="${escapeHtml(c.authHeader || "")}" placeholder="X-API-Key" />
+      </div>
+    </div>
+    <div id="ed-val-wrap" style="margin-top:12px;${(c.authType === "bearer" || c.authType === "header") ? "" : "display:none"}">
+      <label>Yangi Token / Secret (bo'sh qoldirilsa eskisi saqlanadi)</label>
+      <input id="ed-val" type="password" placeholder="••••••••" />
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="secondary" id="ed-cancel">${icon("x")} Bekor qilish</button>
+      <button class="primary" id="ed-save">${icon("save")} Saqlash</button>
+    </div>
+  `);
+
+  $("ed-auth").addEventListener("change", () => {
+    const t = $("ed-auth").value;
+    $("ed-header-wrap").style.display = t === "header" ? "" : "none";
+    $("ed-val-wrap").style.display = (t === "bearer" || t === "header") ? "" : "none";
+  });
+
+  $("ed-cancel").addEventListener("click", closeModal);
+  $("ed-save").addEventListener("click", async () => {
+    const url = $("ed-url").value.trim();
+    if (/[?&](token|k|MCP_AUTH_TOKEN)=/i.test(url)) {
+      return toast("URL oxiriga ?token= yoki ?k= qo'shmang", "err");
+    }
+    const body = {
+      name: $("ed-name").value.trim(),
+      prefix: $("ed-prefix").value.trim(),
+      url,
+      authType: $("ed-auth").value,
+      authHeader: $("ed-header").value.trim(),
+    };
+    const v = $("ed-val").value;
+    if (v) body.authValue = v;
     try {
       await authApi(`/api/account/${state.accountId}/connectors/${c.id}`, {
         method: "PUT",
-        body: JSON.stringify({
-          name: $("e-name").value.trim(),
-          prefix: $("e-prefix").value.trim(),
-          url: $("e-url").value.trim(),
-          authType,
-          authHeader: authType === "header" ? $("e-h").value.trim() : "",
-          authValue: authType === "header" ? $("e-v").value.trim() : "",
-          enabled: $("e-enabled").checked,
-        }),
+        body: JSON.stringify(body),
       });
       closeModal();
-      toast("Connector saqlandi", "ok");
+      toast("Saqlandi", "ok");
       await loadAccount();
-    } catch (err) { toast(err.message, "err"); }
-  };
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
 }
-
-/* ---------- Toollar menejeri (Ko'rish, Filtrlash, Tahrirlash) ---------- */
-let cToolsState = null;
 
 async function openToolsEditor(c) {
-  openModal(`Toollar: ${escapeHtml(c.name)}`, `<div class="empty-state">${icon("spinner")} <span>Toollar yuklanmoqda...</span></div>`, "modal-lg");
-  let data;
-  try {
-    data = await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, { method: "POST", body: "{}" });
-  } catch (err) {
-    $("modal-body").innerHTML = `<div class="connector-result visible err">${icon("alert")} <span>${escapeHtml(err.message)}</span></div>`;
-    return;
+  openModal(`${c.name} — Toollarni Boshqarish`, `
+    <div id="tools-view">
+      <p class="hint" style="display:flex;align-items:center;gap:8px;margin-top:0">
+        ${icon("spinner")} Serverdan toollar ro'yxati yuklanmoqda...
+      </p>
+    </div>
+  `, true);
+
+  let prefix = c.prefix;
+  let tools = [];
+  let search = "";
+  let filter = "all";
+
+  async function refresh() {
+    const data = await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, {
+      method: "POST",
+      body: "{}",
+    });
+    prefix = data.prefix || c.prefix;
+    tools = data.tools || [];
+    state.playground.toolsByConnector[c.id] = tools;
+    return data.warning || null;
   }
-  if (!data.ok) {
-    $("modal-body").innerHTML = `<div class="connector-result visible err">${icon("alert")} <span>Xatolik: ${escapeHtml(data.error)}</span></div>`;
-    return;
-  }
 
-  cToolsState = {
-    connector: c,
-    prefix: data.prefix || c.prefix,
-    tools: data.tools || [],
-    warning: data.warning || null,
-    filter: "all",
-    search: "",
-  };
+  function render() {
+    const view = $("tools-view");
+    if (!view) return;
+    const modCount = tools.filter(t => t.override).length;
+    const customCount = tools.filter(t => t.isCustom).length;
+    const offCount = tools.filter(t => t.override?.enabled === false).length;
 
-  renderToolsView();
-}
+    const q = search.trim().toLowerCase();
+    const filtered = tools.filter(t => {
+      if (filter === "modified" && !t.override) return false;
+      if (filter === "custom" && !t.isCustom) return false;
+      if (filter === "disabled" && t.override?.enabled !== false) return false;
+      if (!q) return true;
+      const hay = `${t.name} ${t.exposedName || ""} ${t.override?.name || ""} ${t.description || ""} ${t.override?.description || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
 
-function renderToolsView() {
-  if (!cToolsState) return;
-  const { connector, prefix, tools, warning, filter, search } = cToolsState;
-
-  const total = tools.length;
-  const active = tools.filter(t => (t.override ? t.override.enabled !== false : true)).length;
-  const disabled = total - active;
-  const changed = tools.filter(t => t.override && Object.keys(t.override).length > 0).length;
-  const custom = tools.filter(t => t.isCustom).length;
-
-  const q = search.trim().toLowerCase();
-  const filtered = tools.filter(t => {
-    const ov = t.override || {};
-    if (filter === "active" && ov.enabled === false) return false;
-    if (filter === "disabled" && ov.enabled !== false) return false;
-    if (filter === "changed" && (!ov || Object.keys(ov).length === 0)) return false;
-    if (filter === "custom" && !t.isCustom) return false;
-    if (q) {
-      const matchName = t.name.toLowerCase().includes(q);
-      const matchExp = (t.exposedName || "").toLowerCase().includes(q);
-      const matchDesc = (ov.description || t.description || "").toLowerCase().includes(q);
-      if (!matchName && !matchExp && !matchDesc) return false;
-    }
-    return true;
-  });
-
-  const body = $("modal-body");
-  if (!body) return;
-
-  body.innerHTML = `
-    ${warning ? `
-      <div class="connector-result visible err" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px">
-        <span style="display:flex;align-items:center;gap:7px">
-          ${icon("alert")} Server bilan aloqa: ${escapeHtml(warning)}. Saqlangan toollar ko'rsatilmoqda.
-        </span>
-        <button class="ghost" id="tools-retry" style="font-size:11px;padding:3px 9px">Qayta urinish</button>
-      </div>` : ""}
-
-    <div class="toolbar-row">
-      <!-- Filter Pills -->
-      <div class="filter-pills">
-        <button class="pill-btn ${filter === 'all' ? 'active' : ''}" data-filter="all">Barchasi (${total})</button>
-        <button class="pill-btn ${filter === 'active' ? 'active' : ''}" data-filter="active">Faol (${active})</button>
-        <button class="pill-btn ${filter === 'disabled' ? 'active' : ''}" data-filter="disabled">O'chiq (${disabled})</button>
-        <button class="pill-btn ${filter === 'changed' ? 'active' : ''}" data-filter="changed">O'zgartirilgan (${changed})</button>
-        ${custom > 0 ? `<button class="pill-btn ${filter === 'custom' ? 'active' : ''}" data-filter="custom">Maxsus (${custom})</button>` : ""}
-      </div>
-
-      <!-- Search & Action Controls -->
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <!-- Quick Filter Dropdown -->
-        <select id="tools-filter-dropdown" style="width:auto;min-width:140px;padding:7px 34px 7px 12px;font-size:12px">
-          <option value="all" ${filter === 'all' ? 'selected' : ''}>Barchasi (${total})</option>
-          <option value="active" ${filter === 'active' ? 'selected' : ''}>Faol (${active})</option>
-          <option value="disabled" ${filter === 'disabled' ? 'selected' : ''}>O'chiq (${disabled})</option>
-          <option value="changed" ${filter === 'changed' ? 'selected' : ''}>O'zgartirilgan (${changed})</option>
-          ${custom > 0 ? `<option value="custom" ${filter === 'custom' ? 'selected' : ''}>Maxsus (${custom})</option>` : ''}
-        </select>
-
-        <div class="search-box">
-          ${icon("search")}
-          <input id="tools-search" placeholder="Qidirish..." value="${escapeHtml(search)}" />
+    view.innerHTML = `
+      <div class="toolbar-row">
+        <div class="filter-pills">
+          <button class="pill-btn ${filter === "all" ? "active" : ""}" data-f="all">Barchasi (${tools.length})</button>
+          <button class="pill-btn ${filter === "modified" ? "active" : ""}" data-f="modified">Tahrirlangan (${modCount})</button>
+          <button class="pill-btn ${filter === "custom" ? "active" : ""}" data-f="custom">Custom (${customCount})</button>
+          <button class="pill-btn ${filter === "disabled" ? "active" : ""}" data-f="disabled">O'chiq (${offCount})</button>
         </div>
-        <button class="ok" id="btn-add-tool" style="font-size:12px;padding:7px 14px">
-          ${icon("plus")} Yangi Tool
-        </button>
-        <button class="ghost" id="btn-refresh-tools" style="font-size:12px;padding:7px 11px" title="Qayta yuklash">
-          ${icon("refresh")}
-        </button>
-      </div>
-    </div>
-
-    <div class="tool-list">
-      ${filtered.length === 0
-        ? `<div class="empty-state">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="search-box">
             ${icon("search")}
-            <span>Birorta ham mos keladigan tool topilmadi</span>
-          </div>`
-        : filtered.map(t => toolCardHtml(t, prefix)).join("")
+            <input id="t-search" placeholder="Tool qidirish..." value="${escapeHtml(search)}" />
+          </div>
+          <button class="secondary small" id="t-refresh">${icon("refresh")} Yangilash</button>
+          <button class="primary small" id="t-add-custom">${icon("plus")} Custom Tool</button>
+        </div>
+      </div>
+
+      <div id="t-warn" class="hint" style="color:var(--amber);margin-top:0;margin-bottom:10px;display:none"></div>
+
+      <div class="tool-list">
+        ${filtered.length
+          ? filtered.map(t => toolCardHtml(t, prefix)).join("")
+          : `<div class="empty-state">Hech qanday mos tool topilmadi.</div>`
+        }
+      </div>
+    `;
+
+    view.querySelectorAll("[data-f]").forEach(b => b.addEventListener("click", () => {
+      filter = b.dataset.f;
+      render();
+    }));
+
+    const sEl = $("t-search");
+    sEl?.addEventListener("input", () => {
+      search = sEl.value;
+      const pos = sEl.selectionStart;
+      render();
+      const nextEl = $("t-search");
+      if (nextEl) {
+        nextEl.focus();
+        nextEl.setSelectionRange(pos, pos);
       }
-    </div>
-  `;
+    });
 
-  // Filter dropdown handler
-  const filterDropdown = $("tools-filter-dropdown");
-  if (filterDropdown) {
-    filterDropdown.onchange = (e) => {
-      cToolsState.filter = e.target.value;
-      renderToolsView();
-    };
-  }
-
-  // Search input handler
-  const searchInput = $("tools-search");
-  if (searchInput) {
-    searchInput.oninput = (e) => {
-      cToolsState.search = e.target.value;
-      renderToolsView();
-      const nextInput = $("tools-search");
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
-      }
-    };
-  }
-
-  body.querySelectorAll("[data-filter]").forEach(btn => {
-    btn.onclick = () => {
-      cToolsState.filter = btn.dataset.filter;
-      renderToolsView();
-    };
-  });
-
-  const retryBtn = $("tools-retry");
-  if (retryBtn) retryBtn.onclick = () => openToolsEditor(connector);
-
-  const refreshBtn = $("btn-refresh-tools");
-  if (refreshBtn) refreshBtn.onclick = () => openToolsEditor(connector);
-
-  const addBtn = $("btn-add-tool");
-  if (addBtn) addBtn.onclick = () => openSingleToolEditor(connector, null, true);
-
-  // Tool card action buttons
-  body.querySelectorAll("[data-act=edit-tool]").forEach(btn => {
-    btn.onclick = () => {
-      const tool = tools.find(x => x.name === btn.dataset.name);
-      if (tool) openSingleToolEditor(connector, tool, false);
-    };
-  });
-
-  body.querySelectorAll("[data-act=test-tool]").forEach(btn => {
-    btn.onclick = () => {
-      const tool = tools.find(x => x.name === btn.dataset.name);
-      if (tool) openToolTester(connector, tool);
-    };
-  });
-
-  body.querySelectorAll("[data-act=toggle-tool]").forEach(btn => {
-    btn.onclick = async () => {
-      const tool = tools.find(x => x.name === btn.dataset.name);
-      if (!tool) return;
-      const ov = { ...(tool.override || {}) };
-      const currentlyEnabled = ov.enabled !== false;
-      ov.enabled = !currentlyEnabled;
+    $("t-refresh")?.addEventListener("click", async () => {
+      const btn = $("t-refresh");
+      btn.disabled = true;
       try {
-        await authApi(`/api/account/${state.accountId}/connectors/${connector.id}/tools`, {
+        const w = await refresh();
+        render();
+        if (w) {
+          $("t-warn").textContent = `Ogohlantirish: ${w}`;
+          $("t-warn").style.display = "block";
+        }
+        toast("Toollar ro'yxati yangilandi", "ok");
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    });
+
+    $("t-add-custom")?.addEventListener("click", () => {
+      openSingleToolEditor(c, null, prefix, async () => {
+        await refresh();
+        render();
+        await loadAccount();
+      });
+    });
+
+    view.querySelectorAll("[data-tedit]").forEach(b => b.addEventListener("click", () => {
+      const t = tools.find(x => x.name === b.dataset.tedit);
+      if (t) {
+        openSingleToolEditor(c, t, prefix, async () => {
+          await refresh();
+          render();
+          await loadAccount();
+        });
+      }
+    }));
+
+    view.querySelectorAll("[data-ttoggle]").forEach(b => b.addEventListener("click", async () => {
+      const t = tools.find(x => x.name === b.dataset.ttoggle);
+      if (!t) return;
+      const nextEnabled = t.override?.enabled === false;
+      const override = { ...(t.override || {}), enabled: nextEnabled };
+      try {
+        await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, {
           method: "PUT",
-          body: JSON.stringify({ tool: tool.name, override: ov }),
+          body: JSON.stringify({ tool: t.name, override }),
         });
-        toast(ov.enabled ? "Tool faollashtirildi" : "Tool o'chirib qo'yildi", "ok");
-        await reloadToolsData(connector);
-      } catch (err) { toast(err.message, "err"); }
-    };
-  });
+        await refresh();
+        render();
+        await loadAccount();
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    }));
 
-  body.querySelectorAll("[data-act=reset-tool]").forEach(btn => {
-    btn.onclick = async () => {
-      const name = btn.dataset.name;
+    view.querySelectorAll("[data-treset]").forEach(b => b.addEventListener("click", async () => {
+      const name = b.dataset.treset;
+      const t = tools.find(x => x.name === name);
+      if (t?.isCustom && !confirm(`"${name}" custom toolini o'chirishni tasdiqlaysizmi?`)) return;
       try {
-        await authApi(`/api/account/${state.accountId}/connectors/${connector.id}/tools`, {
+        await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, {
           method: "DELETE",
           body: JSON.stringify({ tool: name }),
         });
-        toast("Asl holiga qaytarildi", "ok");
-        await reloadToolsData(connector);
-      } catch (err) { toast(err.message, "err"); }
-    };
-  });
+        toast(t?.isCustom ? "Custom tool o'chirildi" : "Asl holiga qaytarildi", "ok");
+        await refresh();
+        render();
+        await loadAccount();
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    }));
+  }
 
-  body.querySelectorAll("[data-act=del-tool]").forEach(btn => {
-    btn.onclick = async () => {
-      const name = btn.dataset.name;
-      if (!confirm(`"${name}" nomli maxsus toolni o'chirishni tasdiqlaysizmi?`)) return;
-      try {
-        await authApi(`/api/account/${state.accountId}/connectors/${connector.id}/tools`, {
-          method: "DELETE",
-          body: JSON.stringify({ tool: name }),
-        });
-        toast("Maxsus tool o'chirildi", "ok");
-        await reloadToolsData(connector);
-      } catch (err) { toast(err.message, "err"); }
-    };
-  });
-}
-
-async function reloadToolsData(c) {
   try {
-    const data = await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, { method: "POST", body: "{}" });
-    if (data.ok && cToolsState) {
-      cToolsState.tools = data.tools || [];
-      cToolsState.warning = data.warning || null;
-      renderToolsView();
+    const w = await refresh();
+    render();
+    if (w && $("t-warn")) {
+      $("t-warn").textContent = `Ogohlantirish: ${w}`;
+      $("t-warn").style.display = "block";
     }
-  } catch (err) { toast(err.message, "err"); }
+  } catch (e) {
+    if ($("tools-view")) {
+      $("tools-view").innerHTML = `<p class="hint" style="color:var(--rose)">Xatolik: ${escapeHtml(e.message)}</p>`;
+    }
+  }
 }
 
 function toolCardHtml(t, prefix) {
-  const ov = t.override || {};
-  const isEnabled = ov.enabled !== false;
-  const isChanged = ov && Object.keys(ov).length > 0;
-  const isExact = Boolean(ov.exactName);
-  const expName = t.exposedName || (isExact && ov.name ? ov.name : (prefix + "__" + (ov.name || t.name)));
-  const desc = ov.description !== undefined ? ov.description : (t.description || "");
-  const schema = ov.inputSchema || t.inputSchema || {};
-  const props = (schema.properties && typeof schema.properties === "object") ? schema.properties : {};
-  const reqList = Array.isArray(schema.required) ? schema.required : [];
+  const ov = t.override || null;
+  const off = ov?.enabled === false;
+  const desc = ov?.description ?? t.description ?? "";
+  const schema = ov?.inputSchema || t.inputSchema || { properties: {} };
+  const props = schema.properties || {};
+  const reqSet = new Set(Array.isArray(schema.required) ? schema.required : []);
   const propKeys = Object.keys(props);
+  const exposed = t.exposedName || (ov?.exactName && ov?.name ? ov.name : `${prefix}__${ov?.name || t.name}`);
 
   return `
-    <div class="tool-card" id="tool-row-${escapeHtml(t.name)}">
+    <div class="tool-card ${off ? "disabled" : ""}">
       <div class="tool-card-top">
         <div class="tool-titles">
-          <span class="tool-exposed-name">${escapeHtml(expName)}</span>
-          ${t.name !== (ov.name || t.name) ? `<span class="prefix-tag" title="Backend tool asl nomi">asl: ${escapeHtml(t.name)}</span>` : ""}
-          <span class="badge ${isEnabled ? 'on' : 'off'}">${isEnabled ? `${icon("check")} faol` : `${icon("power")} o'chiq`}</span>
-          ${isChanged ? `<span class="badge on">${icon("edit")} o'zgartirilgan</span>` : ""}
-          ${t.isCustom ? `<span class="badge custom">${icon("plus")} maxsus</span>` : ""}
-          ${isExact ? `<span class="badge exact">prefikssiz</span>` : ""}
-          ${ov.readOnly ? `<span class="badge readonly">read-only</span>` : ""}
+          <div class="tool-exposed-name">
+            <code>${escapeHtml(exposed)}</code>
+            ${t.isCustom ? `<span class="badge custom">Custom</span>` : ""}
+            ${ov && !t.isCustom ? `<span class="badge cyan">Tahrirlangan</span>` : ""}
+            ${ov?.exactName ? `<span class="badge exact">Exact Name</span>` : ""}
+            ${off ? `<span class="badge off">O'chiq</span>` : ""}
+          </div>
+          ${exposed !== t.name ? `<div class="hint" style="font-size:0.75rem;margin-top:2px">Asl server nomi: <code>${escapeHtml(t.name)}</code></div>` : ""}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          <button class="primary" data-act="edit-tool" data-name="${escapeHtml(t.name)}" style="font-size:12px;padding:5px 12px">
-            ${icon("edit")} Tahrirlash
-          </button>
-          <button class="ghost" data-act="test-tool" data-name="${escapeHtml(t.name)}" style="font-size:12px;padding:5px 10px">
-            ${icon("play")} Sinash
-          </button>
-          <button class="secondary" data-act="toggle-tool" data-name="${escapeHtml(t.name)}" style="font-size:12px;padding:5px 10px">
-            ${icon("power")} ${isEnabled ? "O'chirish" : "Yoqish"}
-          </button>
-          ${isChanged && !t.isCustom ? `
-            <button class="ghost" data-act="reset-tool" data-name="${escapeHtml(t.name)}" style="font-size:12px;padding:5px 10px" title="Asl holiga qaytarish">
-              ${icon("refresh")}
-            </button>` : ""}
-          ${t.isCustom ? `
-            <button class="danger" data-act="del-tool" data-name="${escapeHtml(t.name)}" style="font-size:12px;padding:5px 10px" title="O'chirish">
-              ${icon("trash")}
-            </button>` : ""}
+        <div class="connector-actions">
+          <button class="secondary small" data-tedit="${escapeHtml(t.name)}">${icon("edit")} Tahrirlash</button>
+          <button class="secondary small" data-ttoggle="${escapeHtml(t.name)}">${icon("power")} ${off ? "Yoqish" : "O'chirish"}</button>
+          ${ov ? `<button class="danger small" data-treset="${escapeHtml(t.name)}" title="${t.isCustom ? "O'chirish" : "Asl holiga qaytarish"}">${icon("trash")}</button>` : ""}
         </div>
       </div>
-      <div class="tool-card-desc">${escapeHtml(desc || "Tavsif kiritilmagan")}</div>
-      <div class="tool-card-params">
-        ${propKeys.length === 0
-          ? `<span style="opacity:0.55;font-size:11px">parametrlar talab etilmaydi</span>`
-          : propKeys.map(k => {
-              const p = props[k] || {};
-              const isReq = reqList.includes(k);
-              return `<span class="param-pill ${isReq ? 'req' : ''}">${escapeHtml(k)}: ${escapeHtml(p.type || 'any')}${isReq ? ' *' : ''}</span>`;
-            }).join("")
-        }
-      </div>
+
+      ${desc ? `<div class="tool-card-desc">${escapeHtml(desc)}</div>` : `<div class="tool-card-desc" style="font-style:italic;opacity:0.6">Tavsif berilmagan</div>`}
+
+      ${propKeys.length ? `
+        <div class="tool-card-params">
+          ${propKeys.map(k => {
+            const p = props[k] || {};
+            const isReq = reqSet.has(k);
+            return `<span class="param-pill ${isReq ? "req" : ""}">${escapeHtml(k)}${isReq ? "*" : ""}: ${escapeHtml(p.type || "any")}</span>`;
+          }).join("")}
+        </div>
+      ` : ""}
     </div>
   `;
 }
 
-/* ---------- Bitta tool uchun to'liq tahrirlash oynasi ---------- */
-function openSingleToolEditor(c, tool, isNew = false) {
-  const origBackendName = tool ? tool.name : "";
-  const ov = (tool && tool.override) ? { ...tool.override } : {};
-  const currentName = ov.name || (tool ? tool.name : "");
-  const exactName = Boolean(ov.exactName);
-  const backendName = ov.backendName || "";
-  const enabled = ov.enabled !== false;
-  const description = ov.description !== undefined ? ov.description : (tool ? tool.description || "" : "");
-  const incPrefix = ov.includePrefixInDescription === true;
-  const schema = ov.inputSchema || (tool && tool.inputSchema) || { type: "object", properties: {}, required: [] };
-  const defaultArgs = ov.defaultArgs ? JSON.stringify(ov.defaultArgs, null, 2) : "";
-  const fixedArgs = ov.fixedArgs ? JSON.stringify(ov.fixedArgs, null, 2) : "";
-  const timeoutSec = ov.timeoutMs ? Math.round(ov.timeoutMs / 1000) : "";
-  const readOnly = Boolean(ov.readOnly);
-  const reqConf = Boolean(ov.requiresConfirmation);
+function openSingleToolEditor(c, t, prefix, onSaved) {
+  const isNewCustom = !t;
+  const ov = t?.override || {};
+  const initName = isNewCustom ? "" : (ov.name || t.name);
+  const initExact = Boolean(ov.exactName);
+  const initDesc = isNewCustom ? "" : (ov.description ?? t.description ?? "");
+  const initEnabled = ov.enabled !== false;
+  const baseSchema = isNewCustom
+    ? { type: "object", properties: {}, required: [] }
+    : (ov.inputSchema || t.inputSchema || { type: "object", properties: {}, required: [] });
 
-  const title = isNew ? `Yangi tool qo'shish: ${escapeHtml(c.name)}` : `Toolni tahrirlash: ${escapeHtml(tool.name)}`;
-
-  const props = (schema.properties && typeof schema.properties === "object") ? schema.properties : {};
-  const reqs = Array.isArray(schema.required) ? schema.required : [];
-  let visualParams = Object.keys(props).map(k => ({
-    name: k,
-    type: props[k]?.type || "string",
-    description: props[k]?.description || "",
-    required: reqs.includes(k),
+  let params = Object.entries(baseSchema.properties || {}).map(([name, val]) => ({
+    name,
+    type: val?.type || "string",
+    description: val?.description || "",
+    required: Array.isArray(baseSchema.required) && baseSchema.required.includes(name),
+    extra: Object.fromEntries(Object.entries(val || {}).filter(([k]) => !["type", "description"].includes(k))),
   }));
 
-  const m = openModal(title, `
-    <!-- Asosiy Identifikatorlar -->
-    <div class="card" style="margin-bottom:14px;padding:16px">
-      <div class="card-title" style="margin-bottom:12px">
-        ${icon("gear")} 1. Identifikatorlar va Nomlar
-      </div>
+  let mode = "visual";
+
+  openModal(isNewCustom ? "Yangi Custom Tool Yaratish" : `${t.name} — Tahrirlash`, `
+    <div id="ste-root">
+      ${isNewCustom ? `
+        <div style="margin-bottom:14px">
+          <label>Backend Serverdagi Tool Nomi (Asl nom)</label>
+          <input id="ste-orig-name" placeholder="masalan: get_weather" />
+        </div>
+      ` : `
+        <div class="hint" style="margin-top:0;margin-bottom:12px">
+          Asl server nomi: <code>${escapeHtml(t.name)}</code>
+        </div>
+      `}
+
       <div class="grid-2">
         <div>
-          <label>${isNew ? "Tool Nomi / Kaliti *" : "Claude Ko'radigan Nom (Alias) *"}</label>
-          <input id="ed-name" value="${escapeHtml(currentName)}" placeholder="masalan: run_command" />
+          <label>AI ga Ko'rinadigan Nomi</label>
+          <input id="ste-name" value="${escapeHtml(initName)}" placeholder="masalan: search_docs" />
         </div>
-        <div>
-          <label>Backend Tool Nomi ${isNew ? "" : "(agar aslidan farq qilsa)"}</label>
-          <input id="ed-backend-name" value="${escapeHtml(backendName)}" placeholder="${escapeHtml(origBackendName || 'backend_nomi')}" />
-        </div>
-      </div>
-      <div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-top:12px">
-        <label class="check-row" style="margin:0">
-          <input type="checkbox" id="ed-exact-name" ${exactName ? "checked" : ""} /> Prefikssiz aniq nom ("${c.prefix}__nom" emas, to'g'ridan-to'g'ri "nom")
-        </label>
-        <label class="check-row" style="margin:0">
-          <input type="checkbox" id="ed-enabled" ${enabled ? "checked" : ""} /> Claude uchun yoqilgan (Faol)
-        </label>
-      </div>
-      <div style="margin-top:12px;font-size:12.5px;color:var(--text-muted)">
-        Claude ko'radigan to'liq chaqiruv nomi: <code class="prefix-tag" id="live-tool-preview" style="color:var(--accent);font-weight:600"></code>
-      </div>
-    </div>
-
-    <!-- Tavsif -->
-    <div class="card" style="margin-bottom:14px;padding:16px">
-      <div class="card-title" style="margin-bottom:10px">
-        ${icon("list")} 2. Tavsif (Description)
-      </div>
-      <textarea id="ed-desc" rows="3" placeholder="Ushbu tool nima vazifa bajarishini AI tushunadigan tilda batafsil yozing...">${escapeHtml(description)}</textarea>
-      <label class="check-row" style="margin-top:8px">
-        <input type="checkbox" id="ed-inc-prefix" ${incPrefix ? "checked" : ""} /> Tavsif oldiga "[${escapeHtml(c.name)}]" belgisini qo'shish
-      </label>
-    </div>
-
-    <!-- Parametrlar & Input Schema -->
-    <div class="card" style="margin-bottom:14px;padding:16px">
-      <div class="card-title" style="margin-bottom:6px">
-        ${icon("code")} 3. Parametrlar & Input Schema
-      </div>
-      <p class="hint" style="margin-top:0">Parametrlarni vizual shaklda boshqaring yoki to'liq JSON Schema formatida tahrirlang.</p>
-
-      <div class="editor-tabs">
-        <button class="editor-tab-btn active" id="tab-visual-btn">
-          ${icon("list")} Parametrlar Formasi (Visual)
-        </button>
-        <button class="editor-tab-btn" id="tab-json-btn">
-          ${icon("code")} Xom JSON Schema (Raw)
-        </button>
-      </div>
-
-      <!-- Tab 1: Visual Form -->
-      <div id="tab-visual-wrap">
-        <div id="params-rows" class="params-table"></div>
-        <button class="ghost" id="btn-add-param" style="font-size:12px;padding:7px 16px;margin-top:6px">
-          ${icon("plus")} Parametr Qo'shish
-        </button>
-      </div>
-
-      <!-- Tab 2: Raw JSON -->
-      <div id="tab-json-wrap" style="display:none">
-        <textarea id="ed-raw-schema" class="mono" rows="9" spellcheck="false">${escapeHtml(JSON.stringify(schema, null, 2))}</textarea>
-        <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center">
-          <button class="ghost" id="btn-fmt-json" style="font-size:11.5px;padding:5px 12px">
-            ${icon("code")} Formatlash (Prettify JSON)
-          </button>
-          <span id="schema-err" style="color:var(--red);font-size:12px"></span>
-        </div>
-      </div>
-    </div>
-
-    <!-- Kengaytirilgan Sozlamalar Accordion -->
-    <div class="card" style="margin-bottom:14px;padding:16px">
-      <div class="collapsible-header" id="adv-toggle">
-        <span style="display:flex;align-items:center;gap:8px">
-          ${icon("gear")} Kengaytirilgan Sozlamalar (Default/Fixed argumentlar, Timeout, Belgilar)
-        </span>
-        <span id="adv-arrow">${icon("chevronDown")}</span>
-      </div>
-      <div class="collapsible-body" id="adv-body" style="display:none">
-        <div class="grid-2">
-          <div>
-            <label>Standart Argumentlar (Default Args JSON)</label>
-            <textarea id="ed-default-args" class="mono" rows="3" placeholder='{"format": "json"}'>${escapeHtml(defaultArgs)}</textarea>
-            <p class="hint">Agar AI ushbu parametrni bermasa, avtomatik to'ldiriladi.</p>
-          </div>
-          <div>
-            <label>Majburiy Argumentlar (Fixed Args JSON)</label>
-            <textarea id="ed-fixed-args" class="mono" rows="3" placeholder='{"auth": "token"}'>${escapeHtml(fixedArgs)}</textarea>
-            <p class="hint">Har doim backend chaqiruvida qat'iy yuboriladi.</p>
-          </div>
-        </div>
-        <div class="grid-2" style="margin-top:12px">
-          <div>
-            <label>Maxsus Timeout (soniyalarda, default: 120s)</label>
-            <input id="ed-timeout" type="number" min="1" max="600" value="${escapeHtml(timeoutSec)}" placeholder="120" />
-          </div>
-          <div style="padding-top:22px">
-            <label class="check-row"><input type="checkbox" id="ed-readonly" ${readOnly ? "checked" : ""} /> Read-only belgisi (faqat o'qish uchun)</label>
-            <label class="check-row"><input type="checkbox" id="ed-req-conf" ${reqConf ? "checked" : ""} /> Xavfli / Tasdiqlash talab qilinadi</label>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal Footer Actions -->
-    <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between">
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="ok" id="ed-save-btn" style="padding:9px 22px">
-          ${icon("save")} Saqlash
-        </button>
-        ${!isNew ? `
-          <button class="ghost" id="ed-test-btn" style="padding:9px 16px">
-            ${icon("play")} Sinash
-          </button>` : ""}
-        ${!isNew && Object.keys(ov).length ? `
-          <button class="ghost" id="ed-reset-btn" style="padding:9px 16px">
-            ${icon("refresh")} Asl holiga qaytarish
-          </button>` : ""}
-      </div>
-      <button class="ghost" data-act="cancel" style="padding:9px 18px">
-        ${icon("x")} Yopish
-      </button>
-    </div>
-  `, "modal-lg");
-
-  m.querySelector("[data-act=cancel]").onclick = () => {
-    closeModal();
-    openToolsEditor(c);
-  };
-
-  function updateNamePreview() {
-    const rawVal = $("ed-name").value.trim() || (isNew ? "tool" : origBackendName);
-    const isExact = $("ed-exact-name").checked;
-    const finalVal = isExact ? rawVal : `${c.prefix}__${rawVal}`;
-    const el = $("live-tool-preview");
-    if (el) el.textContent = finalVal;
-  }
-  $("ed-name").oninput = updateNamePreview;
-  $("ed-exact-name").onchange = updateNamePreview;
-  updateNamePreview();
-
-  // Accordion toggle
-  let advOpen = false;
-  $("adv-toggle").onclick = () => {
-    advOpen = !advOpen;
-    $("adv-body").style.display = advOpen ? "block" : "none";
-    $("adv-arrow").innerHTML = advOpen ? icon("chevronUp") : icon("chevronDown");
-  };
-
-  // Render visual parameters
-  function renderVisualParams() {
-    const wrap = $("params-rows");
-    if (!wrap) return;
-    if (visualParams.length === 0) {
-      wrap.innerHTML = `<div style="padding:14px;color:var(--text-dim);font-size:12.5px;text-align:center">Hech qanday parametr kiritilmagan. Yuqoridagi tugma orqali qo'shing.</div>`;
-      return;
-    }
-    wrap.innerHTML = `
-      <div style="display:grid;grid-template-columns:140px 140px 1fr 90px 36px;gap:8px;font-size:11px;font-family:var(--mono);color:var(--text-muted);padding:0 12px 6px">
-        <span>NOM</span><span>TUR (SELECT)</span><span>TAVSIF</span><span>MAJBURIY</span><span></span>
-      </div>
-      ${visualParams.map((p, idx) => `
-        <div class="param-row" data-idx="${idx}">
-          <input data-f="name" value="${escapeHtml(p.name)}" placeholder="nomi" />
-          <select data-f="type">
-            <option value="string" ${p.type === 'string' ? 'selected' : ''}>string (matn)</option>
-            <option value="number" ${p.type === 'number' ? 'selected' : ''}>number (son)</option>
-            <option value="boolean" ${p.type === 'boolean' ? 'selected' : ''}>boolean (ha/yo'q)</option>
-            <option value="array" ${p.type === 'array' ? 'selected' : ''}>array (ro'yxat)</option>
-            <option value="object" ${p.type === 'object' ? 'selected' : ''}>object (lug'at)</option>
-            <option value="integer" ${p.type === 'integer' ? 'selected' : ''}>integer (butun)</option>
-          </select>
-          <input data-f="desc" value="${escapeHtml(p.description)}" placeholder="parametr tavsifi" />
-          <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;margin:0;cursor:pointer">
-            <input type="checkbox" data-f="req" ${p.required ? 'checked' : ''} style="width:auto" /> Ha
+        <div style="display:flex;flex-direction:column;justify-content:flex-end">
+          <label class="check-row" style="margin-bottom:10px">
+            <input type="checkbox" id="ste-exact" ${initExact ? "checked" : ""} />
+            <span>Prefikssiz ishlatish (Exact name)</span>
           </label>
-          <button class="param-del-btn" data-act="del-p" title="O'chirish">
-            ${icon("trash")}
-          </button>
         </div>
-      `).join("")}
-    `;
+      </div>
 
-    wrap.querySelectorAll(".param-row").forEach(row => {
-      const idx = Number(row.dataset.idx);
-      row.querySelector("[data-f=name]").oninput = (e) => { visualParams[idx].name = e.target.value.trim(); };
-      row.querySelector("[data-f=type]").onchange = (e) => { visualParams[idx].type = e.target.value; };
-      row.querySelector("[data-f=desc]").oninput = (e) => { visualParams[idx].description = e.target.value; };
-      row.querySelector("[data-f=req]").onchange = (e) => { visualParams[idx].required = e.target.checked; };
-      row.querySelector("[data-act=del-p]").onclick = () => {
-        visualParams.splice(idx, 1);
-        renderVisualParams();
-      };
-    });
+      <div id="ste-preview" class="hint" style="margin-top:6px;margin-bottom:12px"></div>
+
+      <div>
+        <label>Tavsif (Description)</label>
+        <textarea id="ste-desc" placeholder="AI ushbu toolni qachon va qanday ishlatishini tushuntiring...">${escapeHtml(initDesc)}</textarea>
+      </div>
+
+      <div style="margin-top:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <label style="margin:0">Parametrlar (Input Schema)</label>
+          <div class="editor-tabs" style="margin:0">
+            <button type="button" class="editor-tab-btn active" id="ste-tab-vis">Visual</button>
+            <button type="button" class="editor-tab-btn" id="ste-tab-json">Raw JSON</button>
+          </div>
+        </div>
+
+        <div id="ste-vis-box">
+          <div id="ste-params-list"></div>
+          <button type="button" class="secondary small" id="ste-add-param" style="margin-top:8px">${icon("plus")} Parametr Qo'shish</button>
+        </div>
+
+        <div id="ste-json-box" style="display:none">
+          <textarea id="ste-raw-json" class="mono" style="min-height:170px"></textarea>
+        </div>
+      </div>
+
+      <label class="check-row" style="margin-top:16px">
+        <input type="checkbox" id="ste-enabled" ${initEnabled ? "checked" : ""} />
+        <span>Tool faol (AI ro'yxatida ko'rinsin)</span>
+      </label>
+
+      <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+        <button type="button" class="secondary" id="ste-cancel">${icon("x")} Bekor qilish</button>
+        <button type="button" class="primary" id="ste-save">${icon("save")} Saqlash</button>
+      </div>
+    </div>
+  `, true);
+
+  function updatePreview() {
+    const rawName = ($("ste-name").value || (isNewCustom ? $("ste-orig-name")?.value : t.name) || "tool").trim();
+    const exact = $("ste-exact").checked;
+    const exposed = exact ? rawName : `${prefix}__${rawName}`;
+    $("ste-preview").innerHTML = `AI ko'radigan yakuniy nom: <code style="color:var(--emerald)">${escapeHtml(exposed)}</code>`;
   }
 
-  $("btn-add-param").onclick = () => {
-    visualParams.push({ name: `param_${visualParams.length + 1}`, type: "string", description: "", required: false });
-    renderVisualParams();
-  };
-
-  renderVisualParams();
-
-  // Tab switching & sync
-  let activeTab = "visual";
-  function buildSchemaFromVisual() {
+  function buildSchemaFromParams() {
     const properties = {};
     const required = [];
-    visualParams.forEach(p => {
-      const n = (p.name || "").trim();
-      if (!n) return;
-      properties[n] = {
-        type: p.type || "string",
-        ...(p.description ? { description: p.description } : {}),
-      };
+    for (const p of params) {
+      const n = p.name.trim();
+      if (!n) continue;
+      const obj = { ...(p.extra || {}), type: p.type || "string" };
+      if (p.description.trim()) obj.description = p.description.trim();
+      properties[n] = obj;
       if (p.required) required.push(n);
-    });
-    return {
-      type: "object",
-      properties,
-      ...(required.length ? { required } : {}),
-    };
+    }
+    const schema = { ...baseSchema, type: "object", properties };
+    if (required.length) schema.required = required;
+    else delete schema.required;
+    return schema;
   }
 
-  function syncVisualFromJson() {
-    const raw = $("ed-raw-schema").value.trim();
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const pr = parsed.properties || {};
-        const rq = Array.isArray(parsed.required) ? parsed.required : [];
-        visualParams = Object.keys(pr).map(k => ({
-          name: k,
-          type: pr[k]?.type || "string",
-          description: pr[k]?.description || "",
-          required: rq.includes(k),
-        }));
-        renderVisualParams();
-        $("schema-err").textContent = "";
-      }
-    } catch (err) {
-      $("schema-err").textContent = "JSON xatosi: " + err.message;
+  function renderParams() {
+    const list = $("ste-params-list");
+    if (!list) return;
+    if (!params.length) {
+      list.innerHTML = `<div class="hint" style="margin:6px 0">Parametrlar yo'q. Qo'shish uchun tugmani bosing.</div>`;
+      return;
     }
+    list.innerHTML = params.map((p, idx) => `
+      <div class="param-row">
+        <input placeholder="param_nomi" value="${escapeHtml(p.name)}" data-pname="${idx}" />
+        <select data-ptype="${idx}">
+          ${["string", "number", "integer", "boolean", "array", "object"].map(tp =>
+            `<option value="${tp}" ${p.type === tp ? "selected" : ""}>${tp}</option>`
+          ).join("")}
+        </select>
+        <input placeholder="Parametr tavsifi" value="${escapeHtml(p.description)}" data-pdesc="${idx}" />
+        <label class="check-row" style="margin:0;white-space:nowrap;font-size:0.78rem">
+          <input type="checkbox" ${p.required ? "checked" : ""} data-preq="${idx}" /> Majburiy
+        </label>
+        <button type="button" class="param-del-btn" data-pdel="${idx}" title="O'chirish">${icon("trash")}</button>
+      </div>
+    `).join("");
+
+    list.querySelectorAll("[data-pname]").forEach(el => el.addEventListener("input", () => { params[el.dataset.pname].name = el.value; }));
+    list.querySelectorAll("[data-ptype]").forEach(el => el.addEventListener("change", () => { params[el.dataset.ptype].type = el.value; }));
+    list.querySelectorAll("[data-pdesc]").forEach(el => el.addEventListener("input", () => { params[el.dataset.pdesc].description = el.value; }));
+    list.querySelectorAll("[data-preq]").forEach(el => el.addEventListener("change", () => { params[el.dataset.preq].required = el.checked; }));
+    list.querySelectorAll("[data-pdel]").forEach(el => el.addEventListener("click", () => {
+      params.splice(Number(el.dataset.pdel), 1);
+      renderParams();
+    }));
   }
 
-  $("tab-visual-btn").onclick = () => {
-    if (activeTab === "json") syncVisualFromJson();
-    activeTab = "visual";
-    $("tab-visual-btn").classList.add("active");
-    $("tab-json-btn").classList.remove("active");
-    $("tab-visual-wrap").style.display = "block";
-    $("tab-json-wrap").style.display = "none";
-  };
+  $("ste-name").addEventListener("input", updatePreview);
+  $("ste-exact").addEventListener("change", updatePreview);
+  if (isNewCustom) $("ste-orig-name").addEventListener("input", updatePreview);
 
-  $("tab-json-btn").onclick = () => {
-    if (activeTab === "visual") {
-      const s = buildSchemaFromVisual();
-      $("ed-raw-schema").value = JSON.stringify(s, null, 2);
-    }
-    activeTab = "json";
-    $("tab-json-btn").classList.add("active");
-    $("tab-visual-btn").classList.remove("active");
-    $("tab-visual-wrap").style.display = "none";
-    $("tab-json-wrap").style.display = "block";
-  };
+  $("ste-add-param").addEventListener("click", () => {
+    params.push({ name: "", type: "string", description: "", required: false, extra: {} });
+    renderParams();
+  });
 
-  $("btn-fmt-json").onclick = () => {
+  $("ste-tab-vis").addEventListener("click", () => {
+    if (mode === "visual") return;
     try {
-      const val = JSON.parse($("ed-raw-schema").value);
-      $("ed-raw-schema").value = JSON.stringify(val, null, 2);
-      $("schema-err").textContent = "";
-    } catch (err) {
-      $("schema-err").textContent = "JSON xatosi: " + err.message;
+      const parsed = JSON.parse($("ste-raw-json").value || "{}");
+      const reqs = new Set(Array.isArray(parsed.required) ? parsed.required : []);
+      params = Object.entries(parsed.properties || {}).map(([name, val]) => ({
+        name,
+        type: val?.type || "string",
+        description: val?.description || "",
+        required: reqs.has(name),
+        extra: Object.fromEntries(Object.entries(val || {}).filter(([k]) => !["type", "description"].includes(k))),
+      }));
+      mode = "visual";
+      $("ste-tab-vis").classList.add("active");
+      $("ste-tab-json").classList.remove("active");
+      $("ste-vis-box").style.display = "block";
+      $("ste-json-box").style.display = "none";
+      renderParams();
+    } catch (e) {
+      toast("JSON sintaksisi xato: " + e.message, "err");
     }
-  };
+  });
 
-  // Save handler
-  $("ed-save-btn").onclick = async () => {
-    const rawName = $("ed-name").value.trim();
-    if (!rawName) { toast("Tool nomi kiritilishi shart", "err"); return; }
+  $("ste-tab-json").addEventListener("click", () => {
+    if (mode === "json") return;
+    $("ste-raw-json").value = JSON.stringify(buildSchemaFromParams(), null, 2);
+    mode = "json";
+    $("ste-tab-json").classList.add("active");
+    $("ste-tab-vis").classList.remove("active");
+    $("ste-vis-box").style.display = "none";
+    $("ste-json-box").style.display = "block";
+  });
 
-    const targetKey = isNew ? rawName : origBackendName;
-    const isExact = $("ed-exact-name").checked;
-    const isEn = $("ed-enabled").checked;
-    const backendNm = $("ed-backend-name").value.trim();
-    const desc = $("ed-desc").value;
-    const incPref = $("ed-inc-prefix").checked;
+  $("ste-cancel").addEventListener("click", closeModal);
+  $("ste-save").addEventListener("click", async () => {
+    const toolKey = isNewCustom ? $("ste-orig-name").value.trim() : t.name;
+    if (!toolKey) return toast("Asl tool nomi majburiy", "err");
 
     let finalSchema;
-    if (activeTab === "visual") {
-      finalSchema = buildSchemaFromVisual();
-    } else {
+    if (mode === "json") {
       try {
-        finalSchema = JSON.parse($("ed-raw-schema").value);
-      } catch {
-        toast("Input schema to'g'ri JSON formatida emas", "err");
-        return;
+        finalSchema = JSON.parse($("ste-raw-json").value || "{}");
+      } catch (e) {
+        return toast("JSON sintaksisi xato: " + e.message, "err");
       }
+    } else {
+      finalSchema = buildSchemaFromParams();
     }
-
-    let defArgs = undefined;
-    const defRaw = $("ed-default-args").value.trim();
-    if (defRaw) {
-      try { defArgs = JSON.parse(defRaw); }
-      catch { toast("Standart argumentlar to'g'ri JSON emas", "err"); return; }
-    }
-
-    let fixArgs = undefined;
-    const fixRaw = $("ed-fixed-args").value.trim();
-    if (fixRaw) {
-      try { fixArgs = JSON.parse(fixRaw); }
-      catch { toast("Majburiy argumentlar to'g'ri JSON emas", "err"); return; }
-    }
-
-    const timeoutVal = $("ed-timeout").value.trim();
-    const timeoutSecNum = timeoutVal ? Number(timeoutVal) : undefined;
-    const readOnlyVal = $("ed-readonly").checked;
-    const reqConfVal = $("ed-req-conf").checked;
 
     const override = {
-      name: rawName,
-      exactName: isExact,
-      enabled: isEn,
-      description: desc,
-      includePrefixInDescription: incPref,
+      name: $("ste-name").value.trim() || toolKey,
+      exactName: $("ste-exact").checked,
+      description: $("ste-desc").value,
+      enabled: $("ste-enabled").checked,
       inputSchema: finalSchema,
-      ...(backendNm ? { backendName: backendNm } : {}),
-      ...(defArgs !== undefined ? { defaultArgs: defArgs } : {}),
-      ...(fixArgs !== undefined ? { fixedArgs: fixArgs } : {}),
-      ...(timeoutSecNum ? { timeoutMs: timeoutSecNum * 1000 } : {}),
-      readOnly: readOnlyVal,
-      requiresConfirmation: reqConfVal,
     };
 
     try {
       await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, {
         method: "PUT",
-        body: JSON.stringify({ tool: targetKey, override }),
+        body: JSON.stringify({ tool: toolKey, override }),
       });
-      toast("Tool muvaffaqiyatli saqlandi!", "ok");
-      closeModal();
-      await openToolsEditor(c);
-    } catch (err) {
-      toast(err.message, "err");
+      toast("Tool saqlandi", "ok");
+      await onSaved();
+    } catch (e) {
+      toast(e.message, "err");
     }
-  };
-
-  // Test handler
-  const testBtn = $("ed-test-btn");
-  if (testBtn) {
-    testBtn.onclick = () => {
-      const curSchema = activeTab === "visual" ? buildSchemaFromVisual() : (() => {
-        try { return JSON.parse($("ed-raw-schema").value); } catch { return schema; }
-      })();
-      openToolTester(c, {
-        name: origBackendName || $("ed-name").value.trim(),
-        inputSchema: curSchema,
-        override: {
-          name: $("ed-name").value.trim(),
-          exactName: $("ed-exact-name").checked,
-          backendName: $("ed-backend-name").value.trim(),
-        },
-      });
-    };
-  }
-
-  // Reset handler
-  const resetBtn = $("ed-reset-btn");
-  if (resetBtn) {
-    resetBtn.onclick = async () => {
-      try {
-        await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools`, {
-          method: "DELETE",
-          body: JSON.stringify({ tool: origBackendName }),
-        });
-        toast("Tool asl holiga qaytarildi", "ok");
-        closeModal();
-        await openToolsEditor(c);
-      } catch (err) { toast(err.message, "err"); }
-    };
-  }
-}
-
-/* ---------- Tool Tester ---------- */
-function openToolTester(c, tool) {
-  const schema = (tool.override && tool.override.inputSchema) || tool.inputSchema || {};
-  const props = (schema.properties && typeof schema.properties === "object") ? schema.properties : {};
-  const propKeys = Object.keys(props);
-
-  const sampleArgs = {};
-  propKeys.forEach(k => {
-    const t = props[k]?.type;
-    if (t === "number" || t === "integer") sampleArgs[k] = 1;
-    else if (t === "boolean") sampleArgs[k] = true;
-    else if (t === "array") sampleArgs[k] = [];
-    else if (t === "object") sampleArgs[k] = {};
-    else sampleArgs[k] = "";
   });
 
-  const m = openModal(`Toolni sinash: ${escapeHtml(tool.name)}`, `
-    <div style="font-size:13px;color:var(--text-muted);margin-bottom:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-      <span>Connector: <code class="prefix-tag">${escapeHtml(c.name)}</code></span>
-      <span>Tool: <code class="prefix-tag">${escapeHtml(tool.name)}</code></span>
-    </div>
-
-    <label>Argumentlar (JSON formatida)</label>
-    <textarea id="tester-args" class="mono" rows="6" spellcheck="false">${escapeHtml(JSON.stringify(sampleArgs, null, 2))}</textarea>
-
-    <div style="margin-top:14px;display:flex;gap:12px;align-items:center">
-      <button class="ok" id="tester-call-btn" style="padding:8px 20px">
-        ${icon("play")} Ishga tushirish (Call)
-      </button>
-      <span id="tester-loading" style="display:none;font-size:12.5px;color:var(--accent);display:inline-flex;align-items:center;gap:6px">
-        ${icon("spinner")} Bajarilmoqda...
-      </span>
-    </div>
-
-    <div id="tester-result-wrap" style="display:none;margin-top:16px">
-      <div style="font-size:12.5px;font-weight:600;margin-bottom:6px" id="tester-status-header">Natija:</div>
-      <pre class="test-result-box" id="tester-output"></pre>
-    </div>
-  `);
-
-  $("tester-loading").style.display = "none";
-
-  m.querySelector("[data-act=close]").onclick = () => {
-    closeModal();
-    openToolsEditor(c);
-  };
-
-  $("tester-call-btn").onclick = async () => {
-    let args = {};
-    const rawArgs = $("tester-args").value.trim();
-    if (rawArgs) {
-      try { args = JSON.parse(rawArgs); }
-      catch { toast("Argumentlar to'g'ri JSON formatida emas", "err"); return; }
-    }
-
-    $("tester-loading").style.display = "inline-flex";
-    $("tester-call-btn").disabled = true;
-    $("tester-result-wrap").style.display = "none";
-
-    const t0 = performance.now();
-    try {
-      const res = await authApi(`/api/account/${state.accountId}/connectors/${c.id}/tools/call`, {
-        method: "POST",
-        body: JSON.stringify({ tool: tool.name, arguments: args }),
-      });
-      const duration = Math.round(performance.now() - t0);
-      $("tester-result-wrap").style.display = "block";
-      const outBox = $("tester-output");
-
-      if (res.ok) {
-        $("tester-status-header").innerHTML = `<span style="color:var(--accent);display:inline-flex;align-items:center;gap:6px">${icon("check")} Muvaffaqiyatli (${duration}ms)</span>`;
-        outBox.className = "test-result-box ok";
-        outBox.textContent = JSON.stringify(res.result, null, 2);
-      } else {
-        $("tester-status-header").innerHTML = `<span style="color:var(--red);display:inline-flex;align-items:center;gap:6px">${icon("alert")} Xatolik (${duration}ms)</span>`;
-        outBox.className = "test-result-box err";
-        outBox.textContent = res.error || "Noma'lum xatolik";
-      }
-    } catch (err) {
-      const duration = Math.round(performance.now() - t0);
-      $("tester-result-wrap").style.display = "block";
-      $("tester-status-header").innerHTML = `<span style="color:var(--red);display:inline-flex;align-items:center;gap:6px">${icon("alert")} Xatolik (${duration}ms)</span>`;
-      const outBox = $("tester-output");
-      outBox.className = "test-result-box err";
-      outBox.textContent = err.message;
-    } finally {
-      $("tester-loading").style.display = "none";
-      $("tester-call-btn").disabled = false;
-    }
-  };
+  renderParams();
+  updatePreview();
 }
 
-// Spin animation style injected dynamically if needed
-if (!document.getElementById("spin-style")) {
-  const style = document.createElement("style");
-  style.id = "spin-style";
-  style.textContent = `
-    .spin { animation: spinAround 1s linear infinite; }
-    @keyframes spinAround { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-  `;
-  document.head.appendChild(style);
+const styleEl = document.createElement("style");
+styleEl.textContent = `@keyframes spin { 100% { transform: rotate(360deg); } } .spin { animation: spin 1s linear infinite; }`;
+document.head.appendChild(styleEl);
+
+async function loadAccount() {
+  if (!state.accountId) {
+    renderAuth();
+    return;
+  }
+  try {
+    state.account = await authApi(`/api/account/${state.accountId}`, {
+      method: "POST",
+      body: JSON.stringify({ _password: state.password }),
+    });
+    if (state.account.mcpKey) {
+      state.mcpKey = state.account.mcpKey;
+      localStorage.setItem("hub_mcpKey", state.mcpKey);
+    }
+    if (state.account.username) {
+      state.username = state.account.username;
+      localStorage.setItem("hub_username", state.username);
+    }
+    if (isOAuthRoute()) {
+      renderOAuthAuthorize();
+      return;
+    }
+    renderDash();
+    fetchOAuthTokens();
+  } catch {
+    logout();
+  }
 }
 
 loadAccount();
