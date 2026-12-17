@@ -12,10 +12,20 @@ async function startConnectorOAuth(id) {
       body: "{}",
     });
     if (data?.authorizeUrl) {
-      window.open(data.authorizeUrl, "mcpHubOAuth", "width=520,height=720");
+      const win = window.open(data.authorizeUrl, "mcpHubOAuth", "width=540,height=720");
+      if (!win || win.closed) {
+        openModal("OAuth 2.1 Ulanish", `
+          <p class="hint" style="margin-top:0">Brauzer popup oynani blokladi. Quyidagi tugma orqali OAuth ruxsat sahifasini oching:</p>
+          <div style="margin-top:16px;display:flex;gap:10px;justify-content:flex-end">
+            <a class="primary" href="${escapeHtml(data.authorizeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600">
+              ${icon("link")} OAuth sahifasini ochish
+            </a>
+          </div>
+        `);
+      }
     }
   } catch (err) {
-    alert(err.message || "OAuth boshlashda xatolik");
+    toast(err.message || "OAuth boshlashda xatolik", "err");
   }
 }
 
@@ -65,7 +75,30 @@ const state = {
   username: localStorage.getItem("hub_username") || "",
   account: null,
   authTab: "login", // 'login' | 'register'
+  oauthTokens: [],
 };
+
+const oauthContext = {
+  active: false,
+  status: "idle", // 'idle' | 'checking' | 'ready' | 'approving' | 'error'
+  params: null,
+  clientName: "",
+  error: "",
+};
+
+function isOAuthRoute() {
+  return location.pathname === "/oauth/authorize" || location.pathname === "/oauth/authorize/";
+}
+
+function buildOAuthRedirectUrl(redirectUri, extraParams = {}) {
+  const u = new URL(redirectUri);
+  for (const [k, v] of Object.entries(extraParams)) {
+    if (v !== undefined && v !== null && String(v) !== "") {
+      u.searchParams.set(k, String(v));
+    }
+  }
+  return u.toString();
+}
 
 let toastTimer;
 function toast(text, type = "") {
@@ -85,39 +118,127 @@ function saveSession() {
 }
 
 function getOAuthParams() {
-  if (location.pathname !== "/oauth/authorize") return null;
+  if (!isOAuthRoute()) return null;
   const sp = new URLSearchParams(location.search);
-  const client_id = sp.get("client_id");
-  const redirect_uri = sp.get("redirect_uri");
+  const client_id = (sp.get("client_id") || "").trim();
+  const redirect_uri = (sp.get("redirect_uri") || "").trim();
   if (!client_id || !redirect_uri) return null;
   return {
     client_id,
     redirect_uri,
-    response_type: sp.get("response_type") || "code",
-    code_challenge: sp.get("code_challenge") || "",
-    code_challenge_method: sp.get("code_challenge_method") || "S256",
+    response_type: (sp.get("response_type") || "code").trim(),
+    code_challenge: (sp.get("code_challenge") || "").trim(),
+    code_challenge_method: (sp.get("code_challenge_method") || "S256").trim(),
     state: sp.get("state") || "",
     scope: sp.get("scope") || "mcp",
     resource: sp.get("resource") || "",
   };
 }
 
+function renderOAuthStatusCard(title, message, { isError = false, showActions = false } = {}) {
+  $("auth").hidden = false;
+  $("dashboard").hidden = true;
+  $("auth").innerHTML = `
+    <div class="auth-container">
+      <div class="card-title" style="margin-bottom:10px;color:${isError ? "var(--red)" : "var(--accent)"}">
+        ${isError ? icon("alert") : icon("spinner")} ${escapeHtml(title)}
+      </div>
+      <p class="hint" style="margin:0;line-height:1.6">${escapeHtml(message)}</p>
+      ${showActions ? `
+        <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap">
+          ${oauthContext.params?.redirect_uri ? `
+            <button class="ghost" id="oauth-deny-err" style="flex:1">Ilovaga qaytish</button>
+          ` : ""}
+          <button class="primary" id="oauth-go-home" style="flex:1">Bosh sahifaga o'tish</button>
+        </div>
+      ` : ""}
+    </div>
+  `;
+  $("oauth-deny-err")?.addEventListener("click", () => {
+    try {
+      const target = buildOAuthRedirectUrl(oauthContext.params.redirect_uri, {
+        error: "access_denied",
+        state: oauthContext.params.state,
+      });
+      location.replace(target);
+    } catch {
+      location.href = "/";
+    }
+  });
+  $("oauth-go-home")?.addEventListener("click", () => {
+    location.href = "/";
+  });
+}
+
+async function verifyOAuthRequest() {
+  if (!isOAuthRoute()) return false;
+  oauthContext.active = true;
+  const params = getOAuthParams();
+  oauthContext.params = params;
+  if (!params) {
+    oauthContext.status = "error";
+    oauthContext.error = "OAuth parametrlari yetishmayapti (client_id yoki redirect_uri yo'q).";
+    return false;
+  }
+  if (params.response_type !== "code" || params.code_challenge_method !== "S256" || !params.code_challenge) {
+    oauthContext.status = "error";
+    oauthContext.error = "Noto'g'ri OAuth parametrlari (response_type=code va PKCE S256 majburiy).";
+    return false;
+  }
+  try {
+    const res = await api(
+      `/api/oauth/client?client_id=${encodeURIComponent(params.client_id)}&redirect_uri=${encodeURIComponent(params.redirect_uri)}`
+    );
+    if (!res.valid) {
+      oauthContext.status = "error";
+      oauthContext.error = res.error_description || res.error || "OAuth client tasdiqlanmadi.";
+      return false;
+    }
+    oauthContext.clientName = res.client_name || "AI Ilova";
+    oauthContext.status = "ready";
+    return true;
+  } catch (err) {
+    oauthContext.status = "error";
+    oauthContext.error = err.message || "OAuth clientni tekshirib bo'lmadi.";
+    return false;
+  }
+}
+
 async function maybeCompleteOAuth() {
-  const oauth = getOAuthParams();
+  if (!isOAuthRoute()) return false;
+  if (oauthContext.status === "error") {
+    renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
+    return true;
+  }
+  const oauth = oauthContext.params || getOAuthParams();
   if (!oauth || !state.username || !state.password) return false;
+
+  oauthContext.status = "approving";
+  renderOAuthStatusCard(
+    `${oauthContext.clientName || "AI ilova"} bilan ulanmoqda...`,
+    `@${state.username} hisobi orqali OAuth 2.1 ruxsati berilmoqda va ilovaga qaytarilmoqda.`
+  );
+
+  const ttlEl = $("oauth-ttl");
+  const ttlSeconds = ttlEl ? Number(ttlEl.value) : 86400;
   const res = await api("/api/oauth/authorize-approve", {
     method: "POST",
     body: JSON.stringify({
       username: state.username,
       password: state.password,
+      ttl_seconds: ttlSeconds,
       ...oauth,
     }),
   });
-  if (res.redirectUrl) {
-    location.replace(res.redirectUrl);
+  const targetUrl =
+    res.redirectUrl ||
+    (res.code ? buildOAuthRedirectUrl(oauth.redirect_uri, { code: res.code, state: oauth.state }) : "");
+  if (targetUrl) {
+    renderOAuthStatusCard("Muvaffaqiyatli ulandi!", "Ilovaga qaytarilmoqda...");
+    location.replace(targetUrl);
     return true;
   }
-  return false;
+  throw new Error("OAuth ruxsat kodi olinmadi.");
 }
 
 function clearSession() {
@@ -172,10 +293,33 @@ function renderTopActions() {
 }
 
 function renderAuth() {
+  if (isOAuthRoute() && oauthContext.status === "error") {
+    renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
+    return;
+  }
   $("auth").hidden = false;
   $("dashboard").hidden = true;
+  const oauthBanner = isOAuthRoute() && oauthContext.status === "ready" ? `
+    <div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:var(--accent-dim);border:1px solid rgba(48,255,145,0.28);font-size:13px;line-height:1.5">
+      <div style="font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;margin-bottom:4px">
+        ${icon("link")} OAuth 2.1 Ruxsat So'rovi
+      </div>
+      <div><strong>${escapeHtml(oauthContext.clientName)}</strong> ilovasi MCP Hub hisobingizga ulanmoqchi. Davom etish uchun hisobingizga kiring yoki yangi hisob oching.</div>
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <select id="oauth-ttl" style="flex:1;min-width:150px;padding:6px 10px;font-size:12px">
+          <option value="86400" selected>Token muddati: 1 kun</option>
+          <option value="604800">Token muddati: 7 kun</option>
+          <option value="2592000">Token muddati: 30 kun</option>
+          <option value="3600">Token muddati: 1 soat</option>
+        </select>
+        <button type="button" class="ghost" id="oauth-deny-btn" style="padding:6px 12px;font-size:12px">Rad etish</button>
+      </div>
+    </div>
+  ` : "";
+
   $("auth").innerHTML = `
     <div class="auth-container">
+      ${oauthBanner}
       <div class="auth-tabs">
         <button class="auth-tab-btn ${state.authTab === 'login' ? 'active' : ''}" id="tab-login-btn">
           ${icon("user")} Kirish
@@ -240,6 +384,14 @@ function renderAuth() {
     renderAuth();
     $("reg-user")?.focus();
   };
+
+  $("oauth-deny-btn")?.addEventListener("click", () => {
+    if (!oauthContext.params?.redirect_uri) return;
+    location.replace(buildOAuthRedirectUrl(oauthContext.params.redirect_uri, {
+      error: "access_denied",
+      state: oauthContext.params.state,
+    }));
+  });
 
   $("login")?.addEventListener("click", doLogin);
   $("create")?.addEventListener("click", registerAccount);
@@ -317,6 +469,7 @@ function renderDash() {
           <label>Autentifikatsiya turi</label>
           <select id="c-auth-type">
             <option value="none">Autentifikatsiyasiz (Ochiq)</option>
+            <option value="oauth">OAuth 2.1 (Avtomatik ulash)</option>
             <option value="bearer">Bearer Token (Authorization)</option>
             <option value="api-key">API Key (X-API-Key)</option>
             <option value="custom">Boshqa maxsus header</option>
@@ -353,6 +506,21 @@ function renderDash() {
               <span>Hozircha birorta ham connector ulanmagan. Yuqoridagi formadan qo'shing.</span>
             </div>`
           : connectors.map(c => connectorHtml(c)).join("")}
+      </div>
+    </div>
+
+    <!-- Ulangan AI Ilovalar (OAuth Tokenlar) -->
+    <div class="section-gap">
+      <div class="section-head">
+        <div class="section-title">
+          ${icon("key")} Ulangan AI Ilovalar (OAuth 2.1)
+        </div>
+        <button class="ghost" id="refresh-oauth-tokens" style="font-size:12px;padding:6px 12px">
+          ${icon("refresh")} Yangilash
+        </button>
+      </div>
+      <div class="connector-list" id="oauth-tokens-list">
+        <div class="empty-state">${icon("spinner")} <span>Yuklanmoqda...</span></div>
       </div>
     </div>
   `;
@@ -399,19 +567,38 @@ function renderDash() {
   if (authTypeSel) {
     authTypeSel.onchange = (e) => {
       const val = e.target.value;
+      const hEl = $("c-h");
+      const vEl = $("c-v");
+      hEl.disabled = val === "oauth";
+      vEl.disabled = val === "oauth";
       if (val === "none") {
-        $("c-h").value = "";
-        $("c-v").value = "";
+        hEl.value = "";
+        vEl.value = "";
+      } else if (val === "oauth") {
+        hEl.value = "";
+        vEl.value = "";
+        hEl.placeholder = "OAuth avtomatik boshqaradi";
+        vEl.placeholder = "Qo'shilgach OAuth oynasi ochiladi";
       } else if (val === "bearer") {
-        $("c-h").value = "Authorization";
-        if (!$("c-v").value.startsWith("Bearer ")) {
-          $("c-v").value = "Bearer ";
+        hEl.placeholder = "Authorization";
+        vEl.placeholder = "Bearer ...";
+        hEl.value = "Authorization";
+        if (!vEl.value.startsWith("Bearer ")) {
+          vEl.value = "Bearer ";
         }
       } else if (val === "api-key") {
-        $("c-h").value = "X-API-Key";
+        hEl.placeholder = "X-API-Key";
+        vEl.placeholder = "...";
+        hEl.value = "X-API-Key";
+      } else {
+        hEl.placeholder = "Authorization";
+        vEl.placeholder = "Qiymat";
       }
     };
   }
+
+  $("refresh-oauth-tokens")?.addEventListener("click", loadOAuthTokens);
+  loadOAuthTokens();
 
   $("copy-url").onclick = async () => {
     await navigator.clipboard.writeText(url);
@@ -533,6 +720,52 @@ async function registerAccount() {
   } catch(err) { toast(err.message, "err"); }
 }
 
+async function loadOAuthTokens() {
+  const listEl = $("oauth-tokens-list");
+  if (!listEl || !state.accountId || !state.password) return;
+  try {
+    const data = await authApi(`/api/account/${state.accountId}/oauth-tokens`, { method: "POST", body: "{}" });
+    const tokens = data.tokens || [];
+    state.oauthTokens = tokens;
+    if (tokens.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">${icon("key")} <span>Hozircha birorta ham AI ilova OAuth orqali ulanmagan.</span></div>`;
+      return;
+    }
+    listEl.innerHTML = tokens.map(t => `
+      <div class="connector-item active" data-token-id="${escapeHtml(t.tokenId)}">
+        <div class="connector-header">
+          <span class="connector-name">${escapeHtml(t.clientName || "AI Client")}</span>
+          <span class="badge on">${icon("check")} faol</span>
+          <span class="prefix-tag">${escapeHtml((t.scopes || ["mcp"]).join(" "))}</span>
+        </div>
+        <div class="connector-url" style="font-size:12px">
+          <span>Yaratilgan: ${escapeHtml(new Date(t.createdAt).toLocaleString())} • Tugashi: ${escapeHtml(t.expiresAt ? new Date(t.expiresAt).toLocaleString() : "—")}</span>
+        </div>
+        <div class="connector-actions">
+          <button class="danger" data-revoke-token="${escapeHtml(t.tokenId)}" style="font-size:12px;padding:6px 13px">
+            ${icon("trash")} Ulanishni bekor qilish
+          </button>
+        </div>
+      </div>
+    `).join("");
+    listEl.querySelectorAll("[data-revoke-token]").forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm("Ushbu AI ilova ruxsatini bekor qilmoqchimisiz?")) return;
+        try {
+          await authApi(`/api/account/${state.accountId}/oauth-tokens/${btn.dataset.revokeToken}`, {
+            method: "DELETE",
+            body: "{}",
+          });
+          toast("Token bekor qilindi", "ok");
+          await loadOAuthTokens();
+        } catch (err) { toast(err.message, "err"); }
+      };
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div class="connector-result visible err">${icon("alert")} <span>${escapeHtml(err.message)}</span></div>`;
+  }
+}
+
 async function doLogin() {
   const username = $("login-user").value.trim();
   const password = $("login-pass").value;
@@ -551,6 +784,40 @@ async function doLogin() {
 }
 
 async function loadAccount() {
+  if (isOAuthRoute()) {
+    renderOAuthStatusCard("OAuth so'rovi tekshirilmoqda...", "Client ma'lumotlari yuklanmoqda...");
+    const valid = await verifyOAuthRequest();
+    if (!valid) {
+      renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
+      return;
+    }
+    if (!state.accountId || !state.password || !state.username) {
+      renderAuth();
+      return;
+    }
+    try {
+      await maybeCompleteOAuth();
+      return;
+    } catch (err) {
+      if (err.status === 401 || /parol|hisob topilmadi|noto'g'ri/i.test(err.message || "")) {
+        state.account = null;
+        state.accountId = "";
+        state.password = "";
+        state.username = "";
+        state.mcpKey = "";
+        clearSession();
+        oauthContext.status = "ready";
+        toast("Qaytadan hisobingizga kiring", "err");
+        renderAuth();
+      } else {
+        oauthContext.status = "error";
+        oauthContext.error = err.message || "OAuth ruxsat berishda xatolik";
+        renderOAuthStatusCard("OAuth ulanish xatosi", oauthContext.error, { isError: true, showActions: true });
+      }
+      return;
+    }
+  }
+
   if (!state.accountId || !state.password) { renderAuth(); return; }
   try {
     const account = await authApi(`/api/account/${state.accountId}`, { method: "POST", body: "{}" });
@@ -558,7 +825,6 @@ async function loadAccount() {
     state.mcpKey = account.mcpKey;
     state.username = account.username;
     saveSession();
-    if (await maybeCompleteOAuth()) return;
     renderDash();
   } catch (err) {
     if (err.status === 401 || /parol|hisob topilmadi|noto'g'ri/i.test(err.message || "")) {
@@ -576,21 +842,29 @@ async function addConnector() {
   const name = $("c-name").value.trim();
   const url = $("c-url").value.trim();
   if (!name || !url) { toast("Nom va URL kiritilishi shart", "err"); return; }
+  const selAuth = $("c-auth-type")?.value || "none";
+  const authType = selAuth === "oauth" ? "oauth" : selAuth === "none" ? "none" : "header";
   try {
-    await authApi(`/api/account/${state.accountId}/connectors`, {
+    const created = await authApi(`/api/account/${state.accountId}/connectors`, {
       method: "POST",
       body: JSON.stringify({
         name,
         prefix: $("c-prefix").value.trim(),
         url,
-        authHeader: $("c-h").value.trim(),
-        authValue: $("c-v").value.trim(),
+        authType,
+        authHeader: authType === "header" ? $("c-h").value.trim() : "",
+        authValue: authType === "header" ? $("c-v").value.trim() : "",
       }),
     });
     $("c-name").value = ""; $("c-prefix").value = "";
     $("c-url").value = ""; $("c-h").value = ""; $("c-v").value = "";
+    if ($("c-auth-type")) $("c-auth-type").value = "none";
+    $("c-h").disabled = false; $("c-v").disabled = false;
     toast("Connector qo'shildi", "ok");
     await loadAccount();
+    if (authType === "oauth" && created?.id) {
+      await startConnectorOAuth(created.id);
+    }
   } catch(err) { toast(err.message, "err"); }
 }
 
@@ -627,6 +901,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal
 
 /* ---------- Connector tahrirlash oynasi ---------- */
 function openConnectorEditor(c) {
+  const curAuthType = c.authType || (c.oauth?.connected ? "oauth" : (c.authHeader && c.authValue ? "header" : "none"));
   const m = openModal(`Tahrirlash: ${escapeHtml(c.name)}`, `
     <div class="grid-2">
       <div><label>Nomi</label><input id="e-name" value="${escapeHtml(c.name)}" /></div>
@@ -634,7 +909,13 @@ function openConnectorEditor(c) {
     </div>
     <label>MCP URL</label>
     <input id="e-url" value="${escapeHtml(c.url)}" />
-    <div class="grid-2" style="margin-top:0">
+    <label style="margin-top:12px">Autentifikatsiya turi</label>
+    <select id="e-auth-type">
+      <option value="none" ${curAuthType === "none" ? "selected" : ""}>Autentifikatsiyasiz (Ochiq)</option>
+      <option value="oauth" ${curAuthType === "oauth" ? "selected" : ""}>OAuth 2.1</option>
+      <option value="header" ${curAuthType === "header" ? "selected" : ""}>Header / Token</option>
+    </select>
+    <div class="grid-2" id="e-header-row" style="margin-top:8px;${curAuthType === "header" ? "" : "display:none"}">
       <div><label>Auth Header</label><input id="e-h" value="${escapeHtml(c.authHeader || "")}" placeholder="Authorization" /></div>
       <div><label>Header Qiymati</label><input id="e-v" value="${escapeHtml(c.authValue || "")}" placeholder="Bearer ..." /></div>
     </div>
@@ -644,8 +925,12 @@ function openConnectorEditor(c) {
       <button class="ok" id="e-save">${icon("save")} Saqlash</button>
       <button class="ghost" data-act="cancel">${icon("x")} Bekor qilish</button>
     </div>`);
+  $("e-auth-type").onchange = (e) => {
+    $("e-header-row").style.display = e.target.value === "header" ? "" : "none";
+  };
   m.querySelector("[data-act=cancel]").onclick = closeModal;
   $("e-save").onclick = async () => {
+    const authType = $("e-auth-type").value;
     try {
       await authApi(`/api/account/${state.accountId}/connectors/${c.id}`, {
         method: "PUT",
@@ -653,8 +938,9 @@ function openConnectorEditor(c) {
           name: $("e-name").value.trim(),
           prefix: $("e-prefix").value.trim(),
           url: $("e-url").value.trim(),
-          authHeader: $("e-h").value.trim(),
-          authValue: $("e-v").value.trim(),
+          authType,
+          authHeader: authType === "header" ? $("e-h").value.trim() : "",
+          authValue: authType === "header" ? $("e-v").value.trim() : "",
           enabled: $("e-enabled").checked,
         }),
       });

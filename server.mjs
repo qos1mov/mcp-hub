@@ -1,6 +1,7 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { token, slugify } from "./lib/ids.mjs";
 import {
   consumeOAuthCode,
@@ -28,6 +29,7 @@ import {
 import {
   ALLOWED_TTLS,
   OAUTH_SCOPES,
+  constantTimeEqualHex,
   discoverOAuthMetadata,
   exchangeAuthorizationCode,
   generatePkcePair,
@@ -35,6 +37,7 @@ import {
   randomToken,
   registerDynamicClient,
   sanitizeScopes,
+  sha256Hex,
   verifyPkceS256,
 } from "./lib/oauth.mjs";
 import {
@@ -50,6 +53,7 @@ import {
 import { listBackendTools } from "./lib/mcp-client.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -89,16 +93,48 @@ function passwordFrom(req) {
   return query(req).get("p") || query(req).get("pass") || bearer(req);
 }
 
-async function readBody(req) {
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
+function parseBasicClientAuth(req) {
+  const rawAuth = String(req.headers.authorization || "");
+  if (!/^Basic\s+/i.test(rawAuth)) return { clientId: "", clientSecret: "" };
+  try {
+    const decoded = Buffer.from(rawAuth.replace(/^Basic\s+/i, "").trim(), "base64").toString("utf8");
+    const idx = decoded.indexOf(":");
+    if (idx < 0) return { clientId: "", clientSecret: "" };
+    const safeDecode = (s) => {
+      try {
+        return decodeURIComponent(s.replace(/\+/g, " "));
+      } catch {
+        return s;
+      }
+    };
+    return {
+      clientId: safeDecode(decoded.slice(0, idx)).trim(),
+      clientSecret: safeDecode(decoded.slice(idx + 1)),
+    };
+  } catch {
+    return { clientId: "", clientSecret: "" };
+  }
+}
+
+function parseRawBody(raw, contentType) {
   if (!raw) return {};
-  const ct = String(req.headers["content-type"] || "").toLowerCase();
+  const ct = String(contentType || "").toLowerCase();
   if (ct.includes("application/x-www-form-urlencoded")) {
     return Object.fromEntries(new URLSearchParams(raw).entries());
   }
   return JSON.parse(raw);
+}
+
+async function readBody(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === "string") return parseRawBody(req.body, req.headers["content-type"]);
+    if (Buffer.isBuffer(req.body)) return parseRawBody(req.body.toString("utf8"), req.headers["content-type"]);
+    if (typeof req.body === "object") return req.body;
+  }
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return parseRawBody(raw, req.headers["content-type"]);
 }
 
 function match(pathname, pattern) {
@@ -239,7 +275,7 @@ function mcpHeaders(sessionId) {
 }
 
 async function handleMcp(req, res, account) {
-  if (req.method === "GET") return send(res, 405, { error: "GET qollab-quvvatilmaydi" });
+  if (req.method === "GET") return send(res, 405, { error: "GET qollab-quvvatilmaydi" }, { Allow: "POST, DELETE, OPTIONS" });
   if (req.method === "DELETE") {
     res.writeHead(204);
     return res.end();
@@ -292,17 +328,22 @@ async function handleMcp(req, res, account) {
 }
 
 async function staticFile(res, file) {
-  try {
-    const full = path.join(process.cwd(), "public", file);
-    const body = await readFile(full);
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain; charset=utf-8" });
-    res.end(body);
-  } catch {
-    send(res, 404, { error: "Topilmadi" });
+  const safeName = path.basename(file);
+  for (const baseDir of [PUBLIC_DIR, path.join(process.cwd(), "public")]) {
+    try {
+      const full = path.join(baseDir, safeName);
+      const body = await readFile(full);
+      res.writeHead(200, { "Content-Type": MIME[path.extname(safeName)] || "text/plain; charset=utf-8" });
+      res.end(body);
+      return;
+    } catch {
+      // try next baseDir
+    }
   }
+  send(res, 404, { error: "Topilmadi" });
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   try {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -346,7 +387,13 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "GET" && (p === "/.well-known/oauth-authorization-server" || p === "/.well-known/openid-configuration")) {
+    if (
+      req.method === "GET" &&
+      (p === "/.well-known/oauth-authorization-server" ||
+        p.startsWith("/.well-known/oauth-authorization-server/") ||
+        p === "/.well-known/openid-configuration" ||
+        p.startsWith("/.well-known/openid-configuration/"))
+    ) {
       return send(res, 200, {
         issuer: origin,
         authorization_endpoint: `${origin}/oauth/authorize`,
@@ -356,7 +403,7 @@ const server = http.createServer(async (req, res) => {
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
         scopes_supported: OAUTH_SCOPES,
       });
     }
@@ -366,15 +413,27 @@ const server = http.createServer(async (req, res) => {
       if (!body || typeof body !== "object") {
         return send(res, 400, { error: "invalid_client_metadata", error_description: "JSON kerak" });
       }
-      const clientName = String(body.client_name || "").trim();
-      if (!clientName || clientName.length > 120) {
-        return send(res, 400, { error: "invalid_client_metadata", error_description: "client_name 1..120 belgi bo'lishi kerak" });
-      }
       const rawUris = body.redirect_uris;
       if (!Array.isArray(rawUris) || rawUris.length === 0 || rawUris.length > 10 || !rawUris.every(isValidRedirectUri)) {
         return send(res, 400, { error: "invalid_redirect_uri", error_description: "redirect_uris noto'g'ri" });
       }
-      const authMethod = body.token_endpoint_auth_method === "client_secret_post" ? "client_secret_post" : "none";
+      let clientName = typeof body.client_name === "string" ? body.client_name.trim() : "";
+      if (clientName.length > 120) {
+        return send(res, 400, { error: "invalid_client_metadata", error_description: "client_name 120 belgidan oshmasin" });
+      }
+      if (!clientName) {
+        try {
+          const u = new URL(rawUris[0]);
+          clientName = u.hostname ? `MCP Client (${u.hostname})` : "MCP Client";
+        } catch {
+          clientName = "MCP Client";
+        }
+      }
+      const authMethod =
+        body.token_endpoint_auth_method === "client_secret_post" ||
+        body.token_endpoint_auth_method === "client_secret_basic"
+          ? body.token_endpoint_auth_method
+          : "none";
       const created = await registerOAuthClient({ clientName, redirectUris: rawUris, tokenEndpointAuthMethod: authMethod });
       return send(res, 201, created);
     }
@@ -395,7 +454,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { valid: true, client_id: client.clientId, client_name: client.clientName });
     }
 
-    if (req.method === "GET" && p === "/oauth/authorize") {
+    if (req.method === "GET" && (p === "/oauth/authorize" || p === "/oauth/authorize/")) {
       return staticFile(res, "index.html");
     }
 
@@ -410,9 +469,13 @@ const server = http.createServer(async (req, res) => {
       }
       const clientId = String(body.client_id || "").trim();
       const redirectUri = String(body.redirect_uri || "").trim();
+      const responseType = body.response_type === undefined || body.response_type === "" ? "code" : String(body.response_type).trim();
       const codeChallenge = String(body.code_challenge || "").trim();
       const codeChallengeMethod = String(body.code_challenge_method || "S256").trim();
       const ttlSeconds = Number(body.ttl_seconds || 86400);
+      if (responseType !== "code") {
+        return send(res, 400, { error: "unsupported_response_type", error_description: "Faqat response_type=code qo'llab-quvvatlanadi" });
+      }
       if (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
         return send(res, 400, { error: "invalid_request", error_description: "PKCE S256 majburiy" });
       }
@@ -432,32 +495,56 @@ const server = http.createServer(async (req, res) => {
         scopes,
         ttlSeconds,
       });
-      return send(res, 200, { code });
+      const callbackUrl = new URL(redirectUri);
+      callbackUrl.searchParams.set("code", code);
+      if (body.state !== undefined && body.state !== null && String(body.state) !== "") {
+        callbackUrl.searchParams.set("state", String(body.state));
+      }
+      return send(res, 200, { code, redirectUrl: callbackUrl.toString() });
     }
 
     if (req.method === "POST" && (p === "/api/oauth/token" || p === "/oauth/token")) {
+      const noStore = { "Cache-Control": "no-store", Pragma: "no-cache" };
       const body = await readBody(req).catch(() => null);
       if (!body || typeof body !== "object") {
-        return send(res, 400, { error: "invalid_request" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        return send(res, 400, { error: "invalid_request" }, noStore);
       }
+      const basicAuth = parseBasicClientAuth(req);
       const grantType = String(body.grant_type || "");
+      const clientId = String(basicAuth.clientId || body.client_id || "").trim();
+      const clientSecret = basicAuth.clientId ? basicAuth.clientSecret : String(body.client_secret || "");
+
+      const verifyClientSecret = async (cid) => {
+        const client = await getOAuthClient(cid);
+        if (!client) return { ok: false, status: 401, error: "invalid_client", desc: "Noma'lum OAuth client" };
+        if (client.tokenEndpointAuthMethod === "client_secret_post" || client.tokenEndpointAuthMethod === "client_secret_basic") {
+          if (!clientSecret || !client.clientSecretHash || !constantTimeEqualHex(sha256Hex(clientSecret), client.clientSecretHash)) {
+            return { ok: false, status: 401, error: "invalid_client", desc: "client_secret noto'g'ri" };
+          }
+        }
+        return { ok: true, client };
+      };
+
       if (grantType === "authorization_code") {
         const code = String(body.code || "").trim();
         const redirectUri = String(body.redirect_uri || "").trim();
-        const clientId = String(body.client_id || "").trim();
         const codeVerifier = String(body.code_verifier || "").trim();
         if (!code || !redirectUri || !clientId || !codeVerifier) {
-          return send(res, 400, { error: "invalid_request", error_description: "Majburiy parametrlar yetishmayapti" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_request", error_description: "Majburiy parametrlar yetishmayapti" }, noStore);
+        }
+        const clientCheck = await verifyClientSecret(clientId);
+        if (!clientCheck.ok) {
+          return send(res, clientCheck.status, { error: clientCheck.error, error_description: clientCheck.desc }, noStore);
         }
         const codeRec = await consumeOAuthCode(code);
         if (!codeRec) {
-          return send(res, 400, { error: "invalid_grant", error_description: "Code eskirgan yoki ishlatilgan" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_grant", error_description: "Code eskirgan yoki ishlatilgan" }, noStore);
         }
         if (codeRec.clientId !== clientId || codeRec.redirectUri !== redirectUri) {
-          return send(res, 400, { error: "invalid_grant", error_description: "client_id yoki redirect_uri mos kelmadi" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_grant", error_description: "client_id yoki redirect_uri mos kelmadi" }, noStore);
         }
         if (!verifyPkceS256(codeVerifier, codeRec.codeChallenge)) {
-          return send(res, 400, { error: "invalid_grant", error_description: "PKCE code_verifier noto'g'ri" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_grant", error_description: "PKCE code_verifier noto'g'ri" }, noStore);
         }
         const tokens = await issueOAuthTokens({
           clientId,
@@ -465,20 +552,26 @@ const server = http.createServer(async (req, res) => {
           scopes: codeRec.scopes,
           ttlSeconds: codeRec.ttlSeconds,
         });
-        return send(res, 200, tokens, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        return send(res, 200, tokens, noStore);
       }
       if (grantType === "refresh_token") {
         const refreshToken = String(body.refresh_token || "").trim();
         if (!refreshToken) {
-          return send(res, 400, { error: "invalid_request", error_description: "refresh_token kerak" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_request", error_description: "refresh_token kerak" }, noStore);
         }
-        const tokens = await refreshOAuthTokens(refreshToken);
+        if (clientId) {
+          const clientCheck = await verifyClientSecret(clientId);
+          if (!clientCheck.ok) {
+            return send(res, clientCheck.status, { error: clientCheck.error, error_description: clientCheck.desc }, noStore);
+          }
+        }
+        const tokens = await refreshOAuthTokens(refreshToken, clientId || null);
         if (!tokens) {
-          return send(res, 400, { error: "invalid_grant", error_description: "refresh_token yaroqsiz yoki bekor qilingan" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+          return send(res, 400, { error: "invalid_grant", error_description: "refresh_token yaroqsiz yoki bekor qilingan" }, noStore);
         }
-        return send(res, 200, tokens, { "Cache-Control": "no-store", Pragma: "no-cache" });
+        return send(res, 200, tokens, noStore);
       }
-      return send(res, 400, { error: "unsupported_grant_type" }, { "Cache-Control": "no-store", Pragma: "no-cache" });
+      return send(res, 400, { error: "unsupported_grant_type" }, noStore);
     }
 
     if (req.method === "POST" && (p === "/api/oauth/revoke" || p === "/oauth/revoke")) {
@@ -500,13 +593,19 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         return res.end(`<h1>OAuth rad etildi: ${errParam || "code yo'q"}</h1>`);
       }
-      const tokenRes = await exchangeAuthorizationCode(stateRec.tokenEndpoint, {
-        code,
-        redirectUri: stateRec.redirectUri,
-        clientId: stateRec.clientId,
-        clientSecret: stateRec.clientSecret || undefined,
-        codeVerifier: stateRec.codeVerifier,
-      });
+      let tokenRes;
+      try {
+        tokenRes = await exchangeAuthorizationCode(stateRec.tokenEndpoint, {
+          code,
+          redirectUri: stateRec.redirectUri,
+          clientId: stateRec.clientId,
+          clientSecret: stateRec.clientSecret || undefined,
+          codeVerifier: stateRec.codeVerifier,
+        });
+      } catch (err) {
+        res.writeHead(502, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>OAuth ulanishda xatolik</h2><p>${String(err.message || "Token olishda xato").replaceAll("<", "&lt;")}</p></body></html>`);
+      }
       const ttl = Number(tokenRes.expires_in) || 3600;
       await updateConnectorOAuth(stateRec.accountId, stateRec.connectorId, {
         clientId: stateRec.clientId,
@@ -636,7 +735,7 @@ const server = http.createServer(async (req, res) => {
       const backendName = ov.backendName || toolKey;
       const args = body.arguments && typeof body.arguments === "object" ? body.arguments : {};
       try {
-        const result = await executeBackendTool(connector, backendName, ov, args);
+        const result = await executeBackendTool(connector, backendName, ov, args, account);
         return send(res, 200, { ok: true, result });
       } catch (err) {
         return send(res, 200, { ok: false, error: err.message });
@@ -757,8 +856,10 @@ const server = http.createServer(async (req, res) => {
 
       const meta = await discoverOAuthMetadata(connector.url);
       const callbackUri = `${origin}/api/oauth/connector-callback`;
-      let clientId = connector.oauth?.clientId || "";
-      let clientSecret = connector.oauth?.clientSecret || "";
+      const resolvedIssuer = meta.authMeta.issuer || meta.authServerOrigin;
+      const sameIssuer = connector.oauth?.issuer && connector.oauth.issuer === resolvedIssuer;
+      let clientId = sameIssuer ? (connector.oauth?.clientId || "") : "";
+      let clientSecret = sameIssuer ? (connector.oauth?.clientSecret || "") : "";
       if (!clientId) {
         if (!meta.authMeta.registration_endpoint) {
           return send(res, 400, { error: "Upstream server Dynamic Client Registration (registration_endpoint) qo'llamaydi" });
@@ -780,7 +881,7 @@ const server = http.createServer(async (req, res) => {
         clientId,
         clientSecret,
         codeVerifier: pkce.codeVerifier,
-        issuer: meta.authMeta.issuer || meta.authServerOrigin,
+        issuer: resolvedIssuer,
         authorizationEndpoint: meta.authMeta.authorization_endpoint,
         tokenEndpoint: meta.authMeta.token_endpoint,
         registrationEndpoint: meta.authMeta.registration_endpoint || "",
@@ -793,10 +894,16 @@ const server = http.createServer(async (req, res) => {
       authUrl.searchParams.set("code_challenge", pkce.codeChallenge);
       authUrl.searchParams.set("code_challenge_method", "S256");
       authUrl.searchParams.set("state", state);
-      const scopes = Array.isArray(meta.authMeta.scopes_supported) && meta.authMeta.scopes_supported.length
-        ? meta.authMeta.scopes_supported.join(" ")
+      const scopeSource = Array.isArray(meta.resourceMeta?.scopes_supported) && meta.resourceMeta.scopes_supported.length
+        ? meta.resourceMeta.scopes_supported
+        : meta.authMeta.scopes_supported;
+      const scopes = Array.isArray(scopeSource) && scopeSource.length
+        ? scopeSource.join(" ")
         : "mcp";
       authUrl.searchParams.set("scope", scopes);
+      if (meta.resourceMeta?.resource) {
+        authUrl.searchParams.set("resource", meta.resourceMeta.resource);
+      }
 
       return send(res, 200, { authorizeUrl: authUrl.toString() });
     }
@@ -833,12 +940,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (!account) {
         const metaPath = m.accountId ? `/mcp/${m.accountId}` : p;
+        const errPart = bearerToken ? 'error="invalid_token", ' : "";
         return send(
           res,
           401,
           { error: "unauthorized", error_description: "OAuth 2.1 Bearer token talab qilinadi" },
           {
-            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${metaPath}"`,
+            "WWW-Authenticate": `Bearer ${errPart}resource_metadata="${origin}/.well-known/oauth-protected-resource${metaPath}"`,
           }
         );
       }
@@ -849,12 +957,14 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     return send(res, err.status || 500, { error: err.message || "Server xatosi" });
   }
-});
+}
 
-export { server };
+const server = http.createServer(handleRequest);
 
-export default function vercel(req, res) {
-  server.emit("request", req, res);
+export { server, handleRequest };
+
+export default async function vercel(req, res) {
+  return handleRequest(req, res);
 }
 
 if (!process.env.VERCEL && !process.env.NODE_TEST_CONTEXT) {

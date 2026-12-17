@@ -1,7 +1,12 @@
 {
+  "version": 2,
   "functions": {
-    "api/mcp.js": {
-      "maxDuration": 60
+    "api/index.mjs": {
+      "maxDuration": 60,
+      "includeFiles": "public/**"
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/index.mjs" }
+  ]
 }

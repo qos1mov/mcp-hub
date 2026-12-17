@@ -74,6 +74,9 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
         if (body.method === "tools/list") {
           return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "ping", description: "Pong", inputSchema: { type: "object", properties: {} } }] } }));
         }
+        if (body.method === "tools/call") {
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: `pong:${body.params?.name}` }] } }));
+        }
         return res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }));
       }
       res.writeHead(404);
@@ -325,6 +328,16 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
     const toolsJson = await toolsRes.json();
     assert.equal(toolsJson.result.tools.length, 1);
     assert.equal(toolsJson.result.tools[0].name, "up__ping");
+
+    // Call tools/call via Hub -> exercises executeBackendTool + account token refresh wiring
+    const callRes = await fetch(`${baseUrl}/mcp/${accountId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${access_token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "up__ping", arguments: {} } }),
+    });
+    assert.equal(callRes.status, 200);
+    const callJson = await callRes.json();
+    assert.equal(callJson.result.content[0].text, "pong:ping");
   });
 
   it("5. Legacy ?k= token is rejected (OAuth 2.1 only)", async () => {
@@ -416,5 +429,86 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
       const json = await mcpRes.json();
       assert.equal(json.result.serverInfo.name, "mcp-hub");
     }
+  });
+
+  it("7. authorize-approve returns redirectUrl with code & state; DCR without client_name, custom scheme & Basic auth work", async () => {
+    const dcrRes = await fetch(`${baseUrl}/api/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: ["cursor://anysphere.cursor-retrieval/oauth/callback?src=cursor"],
+        token_endpoint_auth_method: "client_secret_basic",
+      }),
+    });
+    assert.equal(dcrRes.status, 201);
+    const dcr = await dcrRes.json();
+    assert.ok(dcr.client_id);
+    assert.ok(dcr.client_secret);
+
+    const authPageRes = await fetch(`${baseUrl}/oauth/authorize?client_id=${encodeURIComponent(dcr.client_id)}&redirect_uri=${encodeURIComponent("cursor://anysphere.cursor-retrieval/oauth/callback?src=cursor")}`);
+    assert.equal(authPageRes.status, 200);
+    const html = await authPageRes.text();
+    assert.match(html, /\/app\.js/);
+
+    const pkce = generatePkcePair();
+    const approveRes = await fetch(`${baseUrl}/api/oauth/authorize-approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username,
+        password,
+        client_id: dcr.client_id,
+        redirect_uri: "cursor://anysphere.cursor-retrieval/oauth/callback?src=cursor",
+        response_type: "code",
+        code_challenge: pkce.codeChallenge,
+        code_challenge_method: "S256",
+        state: "cur_state_99",
+      }),
+    });
+    assert.equal(approveRes.status, 200);
+    const approveJson = await approveRes.json();
+    assert.ok(approveJson.code);
+    assert.ok(approveJson.redirectUrl);
+    const cbUrl = new URL(approveJson.redirectUrl);
+    assert.equal(cbUrl.protocol, "cursor:");
+    assert.equal(cbUrl.searchParams.get("src"), "cursor");
+    assert.equal(cbUrl.searchParams.get("code"), approveJson.code);
+    assert.equal(cbUrl.searchParams.get("state"), "cur_state_99");
+
+    // Wrong Basic secret fails with 401 invalid_client
+    const badBasic = Buffer.from(`${dcr.client_id}:wrong_secret`).toString("base64");
+    const badTokRes = await fetch(`${baseUrl}/api/oauth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${badBasic}`,
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: approveJson.code,
+        redirect_uri: "cursor://anysphere.cursor-retrieval/oauth/callback?src=cursor",
+        code_verifier: pkce.codeVerifier,
+      }),
+    });
+    assert.equal(badTokRes.status, 401);
+
+    // Correct Basic auth succeeds
+    const goodBasic = Buffer.from(`${dcr.client_id}:${dcr.client_secret}`).toString("base64");
+    const goodTokRes = await fetch(`${baseUrl}/api/oauth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${goodBasic}`,
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: approveJson.code,
+        redirect_uri: "cursor://anysphere.cursor-retrieval/oauth/callback?src=cursor",
+        code_verifier: pkce.codeVerifier,
+      }),
+    });
+    assert.equal(goodTokRes.status, 200);
+    const tokJson = await goodTokRes.json();
+    assert.ok(tokJson.access_token);
   });
 });
