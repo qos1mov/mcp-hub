@@ -821,7 +821,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
-    // MCP endpoint (OAuth 2.1 Bearer + optional ALLOW_LEGACY_MCP_TOKEN=true)
+    // MCP endpoint (OAuth 2.1 Bearer + legacy ?k= token unless ALLOW_LEGACY_MCP_TOKEN=false)
     m = match(p, "/mcp/:accountId") || match(p, "/api/mcp/:accountId");
     if (m) {
       const bearerToken = bearer(req);
@@ -830,7 +830,7 @@ const server = http.createServer(async (req, res) => {
         const verified = await verifyOAuthAccessToken(bearerToken, m.accountId);
         if (verified) account = verified.account;
       }
-      if (!account && process.env.ALLOW_LEGACY_MCP_TOKEN === "true") {
+      if (!account && process.env.ALLOW_LEGACY_MCP_TOKEN !== "false") {
         const legacyKey = query(req).get("k") || query(req).get("key") || bearerToken;
         if (legacyKey) {
           account = await requireMcp(m.accountId, legacyKey).catch(() => null);

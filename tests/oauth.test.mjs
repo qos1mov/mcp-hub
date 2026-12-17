@@ -326,4 +326,36 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
     assert.equal(toolsJson.result.tools.length, 1);
     assert.equal(toolsJson.result.tools[0].name, "up__ping");
   });
+
+  it("5. Legacy ?k= token works by default and can be disabled via ALLOW_LEGACY_MCP_TOKEN=false", async () => {
+    const regRes = await fetch(`${baseUrl}/api/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: `legacy_${Date.now()}`, password: "legacy_pass_123" }),
+    });
+    assert.equal(regRes.status, 200);
+    const { accountId, mcpKey } = await regRes.json();
+    assert.ok(mcpKey);
+
+    const okRes = await fetch(`${baseUrl}/mcp/${accountId}?k=${encodeURIComponent(mcpKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    assert.equal(okRes.status, 200);
+
+    const prev = process.env.ALLOW_LEGACY_MCP_TOKEN;
+    process.env.ALLOW_LEGACY_MCP_TOKEN = "false";
+    try {
+      const blockedRes = await fetch(`${baseUrl}/mcp/${accountId}?k=${encodeURIComponent(mcpKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }),
+      });
+      assert.equal(blockedRes.status, 401);
+    } finally {
+      if (prev === undefined) delete process.env.ALLOW_LEGACY_MCP_TOKEN;
+      else process.env.ALLOW_LEGACY_MCP_TOKEN = prev;
+    }
+  });
 });
