@@ -358,4 +358,77 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
       else process.env.ALLOW_LEGACY_MCP_TOKEN = prev;
     }
   });
+
+  it("6. Generic /mcp and /mcp/ endpoints work with OAuth 2.1 without accountId in URL", async () => {
+    const unauth = await fetch(`${baseUrl}/mcp/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    assert.equal(unauth.status, 401);
+    const wwwAuth = unauth.headers.get("www-authenticate") || "";
+    assert.ok(wwwAuth.includes(`${baseUrl}/.well-known/oauth-protected-resource/mcp/`));
+
+    const metaRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp/`);
+    assert.equal(metaRes.status, 200);
+    const meta = await metaRes.json();
+    assert.equal(meta.resource, `${baseUrl}/mcp/`);
+
+    const username = `rootmcp_${Date.now()}`;
+    const password = "rootmcp_pass_123";
+    await fetch(`${baseUrl}/api/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+
+    const dcr = await (await fetch(`${baseUrl}/api/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "Root MCP Client", redirect_uris: ["http://127.0.0.1:47831/callback"] }),
+    })).json();
+
+    const { randomBytes, createHash } = await import("node:crypto");
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const { code } = await (await fetch(`${baseUrl}/api/oauth/authorize-approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username,
+        password,
+        client_id: dcr.client_id,
+        redirect_uri: "http://127.0.0.1:47831/callback",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "mcp",
+        resource: `${baseUrl}/mcp/`,
+        state: "root_state_1",
+      }),
+    })).json();
+
+    const tok = await (await fetch(`${baseUrl}/api/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: dcr.client_id,
+        redirect_uri: "http://127.0.0.1:47831/callback",
+        code_verifier: verifier,
+      }),
+    })).json();
+    assert.ok(tok.access_token);
+
+    for (const endpoint of [`${baseUrl}/mcp/`, `${baseUrl}/mcp`]) {
+      const mcpRes = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok.access_token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }),
+      });
+      assert.equal(mcpRes.status, 200);
+      const json = await mcpRes.json();
+      assert.equal(json.result.serverInfo.name, "mcp-hub");
+    }
+  });
 });

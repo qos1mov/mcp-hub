@@ -821,8 +821,9 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
-    // MCP endpoint (OAuth 2.1 Bearer + legacy ?k= token unless ALLOW_LEGACY_MCP_TOKEN=false)
-    m = match(p, "/mcp/:accountId") || match(p, "/api/mcp/:accountId");
+    // MCP endpoint (OAuth 2.1 Bearer on /mcp, /mcp/, or /mcp/:accountId + legacy ?k= on /:accountId unless ALLOW_LEGACY_MCP_TOKEN=false)
+    const isRootMcp = p === "/mcp" || p === "/mcp/" || p === "/api/mcp" || p === "/api/mcp/";
+    m = isRootMcp ? { accountId: null } : (match(p, "/mcp/:accountId") || match(p, "/api/mcp/:accountId"));
     if (m) {
       const bearerToken = bearer(req);
       let account = null;
@@ -830,19 +831,20 @@ const server = http.createServer(async (req, res) => {
         const verified = await verifyOAuthAccessToken(bearerToken, m.accountId);
         if (verified) account = verified.account;
       }
-      if (!account && process.env.ALLOW_LEGACY_MCP_TOKEN !== "false") {
+      if (!account && m.accountId && process.env.ALLOW_LEGACY_MCP_TOKEN !== "false") {
         const legacyKey = query(req).get("k") || query(req).get("key") || bearerToken;
         if (legacyKey) {
           account = await requireMcp(m.accountId, legacyKey).catch(() => null);
         }
       }
       if (!account) {
+        const metaPath = m.accountId ? `/mcp/${m.accountId}` : p;
         return send(
           res,
           401,
           { error: "unauthorized", error_description: "OAuth 2.1 Bearer token talab qilinadi" },
           {
-            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp/${m.accountId}"`,
+            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${metaPath}"`,
           }
         );
       }
