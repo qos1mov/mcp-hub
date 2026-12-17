@@ -125,11 +125,6 @@ function clearSession() {
 }
 
 function mcpUrl() {
-  if (!state.accountId || !state.mcpKey) return "";
-  return `${location.origin}/mcp/${state.accountId}?k=${state.mcpKey}`;
-}
-
-function mcpOAuthUrl() {
   return `${location.origin}/mcp/`;
 }
 
@@ -263,7 +258,6 @@ function renderDash() {
   renderTopActions();
 
   const url = mcpUrl();
-  const oauthUrl = mcpOAuthUrl();
   const connectors = state.account.connectors || [];
 
   $("dashboard").innerHTML = `
@@ -272,14 +266,6 @@ function renderDash() {
       <div class="card-title">
         ${icon("link")} Claude MCP Gateway URL
       </div>
-      <label style="margin-top:4px">OAuth 2.1 URL (Tavsiya etiladi)</label>
-      <div class="urlbox">
-        <input id="mcp-oauth-url" readonly value="${oauthUrl}" />
-        <button id="copy-oauth-url">
-          ${icon("copy")} Nusxa
-        </button>
-      </div>
-      <label style="margin-top:12px">Kalitli URL (?k=)</label>
       <div class="urlbox">
         <input id="mcp-url" readonly value="${url}" />
         <button id="copy-url">
@@ -427,20 +413,15 @@ function renderDash() {
     };
   }
 
-  const bindCopy = (btnId, text) => {
-    const btn = $(btnId);
-    if (!btn) return;
-    btn.onclick = async () => {
-      await navigator.clipboard.writeText(text);
-      btn.innerHTML = `${icon("check")} Nusxalandi!`;
-      setTimeout(() => {
-        btn.innerHTML = `${icon("copy")} Nusxa`;
-      }, 2000);
-      toast("URL buferga nusxalandi", "ok");
-    };
+  $("copy-url").onclick = async () => {
+    await navigator.clipboard.writeText(url);
+    const btn = $("copy-url");
+    btn.innerHTML = `${icon("check")} Nusxalandi!`;
+    setTimeout(() => {
+      btn.innerHTML = `${icon("copy")} Nusxa`;
+    }, 2000);
+    toast("URL buferga nusxalandi", "ok");
   };
-  bindCopy("copy-oauth-url", oauthUrl);
-  bindCopy("copy-url", url);
 
   $("add-btn").onclick = addConnector;
 

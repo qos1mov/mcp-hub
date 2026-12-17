@@ -821,7 +821,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
-    // MCP endpoint (OAuth 2.1 Bearer on /mcp, /mcp/, or /mcp/:accountId + legacy ?k= on /:accountId unless ALLOW_LEGACY_MCP_TOKEN=false)
+    // MCP endpoint (OAuth 2.1 Bearer only)
     const isRootMcp = p === "/mcp" || p === "/mcp/" || p === "/api/mcp" || p === "/api/mcp/";
     m = isRootMcp ? { accountId: null } : (match(p, "/mcp/:accountId") || match(p, "/api/mcp/:accountId"));
     if (m) {
@@ -830,12 +830,6 @@ const server = http.createServer(async (req, res) => {
       if (bearerToken) {
         const verified = await verifyOAuthAccessToken(bearerToken, m.accountId);
         if (verified) account = verified.account;
-      }
-      if (!account && m.accountId && process.env.ALLOW_LEGACY_MCP_TOKEN !== "false") {
-        const legacyKey = query(req).get("k") || query(req).get("key") || bearerToken;
-        if (legacyKey) {
-          account = await requireMcp(m.accountId, legacyKey).catch(() => null);
-        }
       }
       if (!account) {
         const metaPath = m.accountId ? `/mcp/${m.accountId}` : p;
