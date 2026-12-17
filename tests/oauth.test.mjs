@@ -15,6 +15,7 @@ let baseUrl = "";
 let mockUpstream = null;
 let mockUpstreamUrl = "";
 let upstreamTokenCalls = 0;
+const upstreamObservedHeaders = [];
 
 describe("MCP Hub OAuth 2.1 Server + Client", () => {
   before(async () => {
@@ -28,6 +29,11 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
 
     // Mock upstream OAuth-protected MCP server
     mockUpstream = http.createServer(async (req, res) => {
+      upstreamObservedHeaders.push({
+        path: req.url,
+        ngrokSkip: req.headers["ngrok-skip-browser-warning"],
+        userAgent: req.headers["user-agent"],
+      });
       const u = new URL(req.url, "http://127.0.0.1");
       if (u.pathname === "/.well-known/oauth-protected-resource") {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -338,6 +344,12 @@ describe("MCP Hub OAuth 2.1 Server + Client", () => {
     assert.equal(callRes.status, 200);
     const callJson = await callRes.json();
     assert.equal(callJson.result.content[0].text, "pong:ping");
+
+    assert.ok(upstreamObservedHeaders.length >= 6);
+    for (const h of upstreamObservedHeaders) {
+      assert.equal(h.ngrokSkip, "1", `Missing ngrok-skip-browser-warning on ${h.path}`);
+      assert.equal(h.userAgent, "mcp-hub/1.0", `Missing User-Agent on ${h.path}`);
+    }
   });
 
   it("5. Legacy ?k= token is rejected (OAuth 2.1 only)", async () => {
