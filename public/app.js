@@ -84,6 +84,42 @@ function saveSession() {
   localStorage.setItem("hub_username", state.username);
 }
 
+function getOAuthParams() {
+  if (location.pathname !== "/oauth/authorize") return null;
+  const sp = new URLSearchParams(location.search);
+  const client_id = sp.get("client_id");
+  const redirect_uri = sp.get("redirect_uri");
+  if (!client_id || !redirect_uri) return null;
+  return {
+    client_id,
+    redirect_uri,
+    response_type: sp.get("response_type") || "code",
+    code_challenge: sp.get("code_challenge") || "",
+    code_challenge_method: sp.get("code_challenge_method") || "S256",
+    state: sp.get("state") || "",
+    scope: sp.get("scope") || "mcp",
+    resource: sp.get("resource") || "",
+  };
+}
+
+async function maybeCompleteOAuth() {
+  const oauth = getOAuthParams();
+  if (!oauth || !state.username || !state.password) return false;
+  const res = await api("/api/oauth/authorize-approve", {
+    method: "POST",
+    body: JSON.stringify({
+      username: state.username,
+      password: state.password,
+      ...oauth,
+    }),
+  });
+  if (res.redirectUrl) {
+    location.replace(res.redirectUrl);
+    return true;
+  }
+  return false;
+}
+
 function clearSession() {
   ["hub_accountId","hub_password","hub_mcpKey","hub_username"].forEach(k => localStorage.removeItem(k));
 }
@@ -509,6 +545,7 @@ async function doLogin() {
     state.mcpKey = data.mcpKey;
     state.username = data.username;
     saveSession();
+    if (await maybeCompleteOAuth()) return;
     state.account = data;
     renderDash();
   } catch(err) { toast(err.message, "err"); }
@@ -522,6 +559,7 @@ async function loadAccount() {
     state.mcpKey = account.mcpKey;
     state.username = account.username;
     saveSession();
+    if (await maybeCompleteOAuth()) return;
     renderDash();
   } catch (err) {
     if (err.status === 401 || /parol|hisob topilmadi|noto'g'ri/i.test(err.message || "")) {

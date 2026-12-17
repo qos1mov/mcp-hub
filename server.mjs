@@ -396,7 +396,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && p === "/oauth/authorize") {
-      return staticFile(res, "authorize.html");
+      return staticFile(res, "index.html");
     }
 
     if (req.method === "POST" && p === "/api/oauth/authorize-approve") {
