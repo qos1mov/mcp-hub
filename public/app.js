@@ -1403,7 +1403,7 @@ function renderDirectoryTab(connectors) {
                           ${item.registryName ? `<div class="registry-id-tag" title="${escapeHtml(item.registryName)}">${escapeHtml(item.registryName)}</div>` : ""}
                         </div>
                       </div>
-                      <span class="badge cyan">${escapeHtml(item.category)}</span>
+                      <span class="badge cyan catalog-cat-badge" title="${escapeHtml(item.category)}">${escapeHtml(item.category)}</span>
                     </div>
                     <div class="catalog-meta-row">
                       ${item.official ? `<span class="official-pill">✓ Official</span>` : `<span class="official-pill" style="color:#38bdf8;border-color:rgba(56,189,248,0.35);background:rgba(56,189,248,0.08)">Registry</span>`}

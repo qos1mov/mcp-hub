@@ -1303,8 +1303,8 @@ pre.test-result-box.err {
 
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
 }
 
 .catalog-card {
@@ -1324,15 +1324,17 @@ pre.test-result-box.err {
 
 .catalog-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 .catalog-card-title {
   font-size: 14px;
   font-weight: 700;
+  line-height: 1.3;
   color: #ffffff;
+  word-break: break-word;
 }
 
 .catalog-card-desc {
@@ -1403,15 +1405,16 @@ pre.test-result-box.err {
 /* Directory Server Logos, Official Badges & Pagination */
 .catalog-title-group {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 
 .server-logo-box {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
   background: #050505;
   border: 1px solid #18181b;
   display: inline-flex;
@@ -1419,6 +1422,7 @@ pre.test-result-box.err {
   justify-content: center;
   overflow: hidden;
   color: #10b981;
+  margin-top: 1px;
 }
 
 .server-logo-box img {
@@ -1458,7 +1462,16 @@ pre.test-result-box.err {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 185px;
+  max-width: 100%;
+  margin-top: 2px;
+}
+
+.catalog-cat-badge {
+  flex-shrink: 0;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pagination-bar {
