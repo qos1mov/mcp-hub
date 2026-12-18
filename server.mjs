@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { token, slugify } from "./lib/ids.mjs";
-import { MCP_CATALOG } from "./lib/catalog.mjs";
+import { MCP_CATALOG, queryCatalog } from "./lib/catalog.mjs";
 import { checkRateLimit, validateOutboundUrl } from "./lib/security.mjs";
 import {
   appendAuditLog,
@@ -420,9 +420,14 @@ async function handleRequest(req, res) {
       return send(res, 200, { ok: true, name: "mcp-hub", version: "2.0.0", storage: storageMode() });
     }
 
-    // Global MCP Server Catalog
+    // Global MCP Server Catalog (14,600+ official registry servers + live search & pagination)
     if (req.method === "GET" && p === "/api/catalog") {
-      return send(res, 200, { servers: MCP_CATALOG });
+      const q = url.searchParams.get("q") || "";
+      const category = url.searchParams.get("category") || "all";
+      const page = Number(url.searchParams.get("page") || 1);
+      const limit = Number(url.searchParams.get("limit") || 60);
+      const result = await queryCatalog({ q, category, page, limit });
+      return send(res, 200, result);
     }
 
     // --- Real OAuth 2.1 + PKCE Server ---
