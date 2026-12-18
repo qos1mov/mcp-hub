@@ -3,7 +3,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { token, slugify } from "./lib/ids.mjs";
+import { MCP_CATALOG } from "./lib/catalog.mjs";
+import { checkRateLimit, validateOutboundUrl } from "./lib/security.mjs";
 import {
+  appendAuditLog,
   consumeOAuthCode,
   consumeOutboundOAuthState,
   createAccount,
@@ -18,7 +21,6 @@ import {
   refreshOAuthTokens,
   registerOAuthClient,
   requireAdmin,
-  requireMcp,
   revokeOAuthToken,
   revokeOAuthTokenById,
   saveAccount,
@@ -68,14 +70,22 @@ const MIME = {
   ".jpeg": "image/jpeg",
 };
 
+function clientIp(req) {
+  const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  return fwd || req.socket?.remoteAddress || "unknown";
+}
+
 function send(res, status, body, headers = {}) {
   const payload = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
   res.writeHead(status, {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
+      "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, X-Hub-Password",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
     "Content-Type": typeof body === "string" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
     ...headers,
   });
@@ -156,11 +166,17 @@ function httpError(status, message) {
   return err;
 }
 
-function normalizeConnector(input, existing) {
+async function normalizeConnector(input, existing) {
   const url = String(input.url ?? existing?.url ?? "").trim();
-  if (!url) throw httpError(400, "URL kerak");
-  if (!/^https?:\/\//i.test(url)) throw httpError(400, "URL http:// yoki https:// bilan boshlanishi kerak");
-  const name = String(input.name || existing?.name || "MCP").trim();
+  if (!url) throw httpError(400, "MCP Server URL is required");
+  if (!/^https?:\/\//i.test(url)) throw httpError(400, "URL must start with http:// or https://");
+  try {
+    await validateOutboundUrl(url);
+  } catch (err) {
+    throw httpError(400, err.message);
+  }
+
+  const name = String(input.name || existing?.name || "MCP Server").trim().slice(0, 80);
   const prefix = slugify(input.prefix || existing?.prefix || name);
   const pick = (key) => (input[key] !== undefined ? String(input[key] ?? "").trim() : String(existing?.[key] || ""));
   const authHeader = pick("authHeader");
@@ -189,8 +205,6 @@ function normalizeConnector(input, existing) {
   };
 }
 
-// Bitta tool uchun to'liq tahrir: nom, exactName, backendName, tavsif, inputSchema,
-// defaultArgs, fixedArgs, timeoutMs, readOnly, requiresConfirmation, annotations, yoqilgan/o'chirilgan.
 function normalizeToolOverride(input, prefix) {
   if (!input || typeof input !== "object") return null;
   const out = {};
@@ -198,11 +212,11 @@ function normalizeToolOverride(input, prefix) {
   const name = String(input?.name ?? "").trim();
   if (name) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
-      throw httpError(400, "Tool nomi: faqat harf, raqam, _ va - (1-64 belgi)");
+      throw httpError(400, "Tool name: letters, numbers, _ and - only (1–64 chars)");
     }
     const exactName = Boolean(input.exactName);
     if (!exactName && `${prefix}__${name}`.length > 64) {
-      throw httpError(400, "prefix__nom 64 belgidan oshmasin");
+      throw httpError(400, "prefix__name must not exceed 64 characters");
     }
     out.name = name;
     if (exactName) out.exactName = true;
@@ -226,11 +240,11 @@ function normalizeToolOverride(input, prefix) {
       try {
         schema = JSON.parse(schema);
       } catch {
-        throw httpError(400, "inputSchema to'g'ri JSON emas");
+        throw httpError(400, "inputSchema is not valid JSON");
       }
     }
     if (!schema || typeof schema !== "object" || Array.isArray(schema) || schema.type !== "object") {
-      throw httpError(400, "inputSchema obyekt bo'lishi va type: \"object\" bo'lishi kerak");
+      throw httpError(400, "inputSchema must be a JSON object with type: \"object\"");
     }
     out.inputSchema = schema;
   }
@@ -238,7 +252,7 @@ function normalizeToolOverride(input, prefix) {
   if (input?.defaultArgs !== undefined && input.defaultArgs !== null) {
     let dArgs = input.defaultArgs;
     if (typeof dArgs === "string" && dArgs.trim()) {
-      try { dArgs = JSON.parse(dArgs); } catch { throw httpError(400, "defaultArgs to'g'ri JSON emas"); }
+      try { dArgs = JSON.parse(dArgs); } catch { throw httpError(400, "defaultArgs is not valid JSON"); }
     }
     if (dArgs && typeof dArgs === "object" && !Array.isArray(dArgs)) {
       out.defaultArgs = dArgs;
@@ -248,7 +262,7 @@ function normalizeToolOverride(input, prefix) {
   if (input?.fixedArgs !== undefined && input.fixedArgs !== null) {
     let fArgs = input.fixedArgs;
     if (typeof fArgs === "string" && fArgs.trim()) {
-      try { fArgs = JSON.parse(fArgs); } catch { throw httpError(400, "fixedArgs to'g'ri JSON emas"); }
+      try { fArgs = JSON.parse(fArgs); } catch { throw httpError(400, "fixedArgs is not valid JSON"); }
     }
     if (fArgs && typeof fArgs === "object" && !Array.isArray(fArgs)) {
       out.fixedArgs = fArgs;
@@ -280,7 +294,7 @@ function mcpHeaders(sessionId) {
 }
 
 async function handleMcp(req, res, account) {
-  if (req.method === "GET") return send(res, 405, { error: "GET qollab-quvvatilmaydi" }, { Allow: "POST, DELETE, OPTIONS" });
+  if (req.method === "GET") return send(res, 405, { error: "GET is not supported on this endpoint" }, { Allow: "POST, DELETE, OPTIONS" });
   if (req.method === "DELETE") {
     res.writeHead(204);
     return res.end();
@@ -290,7 +304,7 @@ async function handleMcp(req, res, account) {
   try {
     payload = await readBody(req);
   } catch {
-    return send(res, 400, jsonRpcError(null, "JSON kerak"));
+    return send(res, 400, jsonRpcError(null, "Invalid JSON payload", -32700));
   }
 
   const sessionId = req.headers["mcp-session-id"] || `hub_${account.accountId}`;
@@ -317,7 +331,14 @@ async function handleMcp(req, res, account) {
     if (method === "tools/call") {
       const name = payload.params?.name;
       const args = payload.params?.arguments || {};
+      const t0 = Date.now();
       const result = await dispatchTool(account, name, args);
+      appendAuditLog(account.accountId, {
+        type: "tool_call",
+        tool: String(name || ""),
+        latencyMs: Date.now() - t0,
+        ok: true,
+      }).catch(() => {});
       return send(res, 200, jsonRpcResult(id, result || { content: [{ type: "text", text: "OK" }] }), mcpHeaders(sessionId));
     }
     if (method === "resources/list") {
@@ -326,8 +347,16 @@ async function handleMcp(req, res, account) {
     if (method === "prompts/list") {
       return send(res, 200, jsonRpcResult(id, { prompts: [] }), mcpHeaders(sessionId));
     }
-    return send(res, 200, jsonRpcError(id, `Usul qollab-quvvatilmaydi: ${method}`, -32601), mcpHeaders(sessionId));
+    return send(res, 200, jsonRpcError(id, `Method not supported: ${method}`, -32601), mcpHeaders(sessionId));
   } catch (err) {
+    if (method === "tools/call") {
+      appendAuditLog(account.accountId, {
+        type: "tool_call",
+        tool: String(payload.params?.name || ""),
+        error: String(err.message || "Error").slice(0, 200),
+        ok: false,
+      }).catch(() => {});
+    }
     return send(res, 200, jsonRpcError(id, err.message), mcpHeaders(sessionId));
   }
 }
@@ -338,14 +367,25 @@ async function staticFile(res, file) {
     try {
       const full = path.join(baseDir, safeName);
       const body = await readFile(full);
-      res.writeHead(200, { "Content-Type": MIME[path.extname(safeName)] || "text/plain; charset=utf-8" });
+      res.writeHead(200, {
+        "Content-Type": MIME[path.extname(safeName)] || "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+      });
       res.end(body);
       return;
     } catch {
       // try next baseDir
     }
   }
-  send(res, 404, { error: "Topilmadi" });
+  send(res, 404, { error: "Not found" });
+}
+
+function escapeHtmlBasic(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 async function handleRequest(req, res) {
@@ -354,31 +394,35 @@ async function handleRequest(req, res) {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Headers":
-          "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
+          "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, X-Hub-Password",
         "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       });
       return res.end();
     }
 
-    // Haqiqiy public origin (Render/Vercel proxy orqali)
     const host = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost").split(",")[0].trim();
     const defaultProto = /^(127\.0\.0\.1|localhost)(:|$)/.test(host) ? "http" : "https";
     const proto = String(req.headers["x-forwarded-proto"] || defaultProto).split(",")[0].trim();
     const origin = `${proto}://${host}`;
     const url = new URL(req.url, origin);
     const p = url.pathname;
+    const ip = clientIp(req);
 
     if (req.method === "GET" && p === "/") return staticFile(res, "index.html");
     if (req.method === "GET" && p === "/app.js") return staticFile(res, "app.js");
     if (req.method === "GET" && p === "/styles.css") return staticFile(res, "styles.css");
 
-    // Static assets (favicon, logo, etc.)
     if (req.method === "GET" && /^\/(favicon|logo|apple-touch-icon)/.test(p)) {
       return staticFile(res, path.basename(p));
     }
 
     if (req.method === "GET" && p === "/api/health") {
-      return send(res, 200, { ok: true, name: "mcp-hub", storage: storageMode() });
+      return send(res, 200, { ok: true, name: "mcp-hub", version: "2.0.0", storage: storageMode() });
+    }
+
+    // Global MCP Server Catalog
+    if (req.method === "GET" && p === "/api/catalog") {
+      return send(res, 200, { servers: MCP_CATALOG });
     }
 
     // --- Real OAuth 2.1 + PKCE Server ---
@@ -414,17 +458,21 @@ async function handleRequest(req, res) {
     }
 
     if (req.method === "POST" && (p === "/api/oauth/register" || p === "/oauth/register")) {
+      const rl = checkRateLimit(`dcr:${ip}`, { limit: 30, windowMs: 60_000 });
+      if (!rl.allowed) {
+        return send(res, 429, { error: "rate_limit_exceeded", error_description: "Too many client registrations" }, { "Retry-After": String(rl.retryAfterSec) });
+      }
       const body = await readBody(req).catch(() => null);
       if (!body || typeof body !== "object") {
-        return send(res, 400, { error: "invalid_client_metadata", error_description: "JSON kerak" });
+        return send(res, 400, { error: "invalid_client_metadata", error_description: "JSON payload required" });
       }
       const rawUris = body.redirect_uris;
       if (!Array.isArray(rawUris) || rawUris.length === 0 || rawUris.length > 10 || !rawUris.every(isValidRedirectUri)) {
-        return send(res, 400, { error: "invalid_redirect_uri", error_description: "redirect_uris noto'g'ri" });
+        return send(res, 400, { error: "invalid_redirect_uri", error_description: "Invalid redirect_uris" });
       }
       let clientName = typeof body.client_name === "string" ? body.client_name.trim() : "";
       if (clientName.length > 120) {
-        return send(res, 400, { error: "invalid_client_metadata", error_description: "client_name 120 belgidan oshmasin" });
+        return send(res, 400, { error: "invalid_client_metadata", error_description: "client_name must not exceed 120 characters" });
       }
       if (!clientName) {
         try {
@@ -447,14 +495,14 @@ async function handleRequest(req, res) {
       const clientId = url.searchParams.get("client_id")?.trim() || "";
       const redirectUri = url.searchParams.get("redirect_uri")?.trim() || "";
       if (!clientId || !redirectUri) {
-        return send(res, 400, { valid: false, error: "invalid_request", error_description: "client_id yoki redirect_uri yetishmayapti" });
+        return send(res, 400, { valid: false, error: "invalid_request", error_description: "Missing client_id or redirect_uri" });
       }
       const client = await getOAuthClient(clientId);
       if (!client) {
-        return send(res, 400, { valid: false, error: "invalid_client", error_description: "Noma'lum OAuth client" });
+        return send(res, 400, { valid: false, error: "invalid_client", error_description: "Unknown OAuth client" });
       }
       if (!isValidRedirectUri(redirectUri) || (!client.unregisteredPublic && !matchesHubRedirectUri(client.redirectUris, redirectUri))) {
-        return send(res, 400, { valid: false, error: "invalid_redirect_uri", error_description: "redirect_uri ro'yxatdan o'tmagan" });
+        return send(res, 400, { valid: false, error: "invalid_redirect_uri", error_description: "redirect_uri is not registered" });
       }
       return send(res, 200, { valid: true, client_id: client.clientId, client_name: client.clientName });
     }
@@ -464,6 +512,10 @@ async function handleRequest(req, res) {
     }
 
     if (req.method === "POST" && p === "/api/oauth/authorize-approve") {
+      const rl = checkRateLimit(`oauth-approve:${ip}`, { limit: 25, windowMs: 60_000 });
+      if (!rl.allowed) {
+        return send(res, 429, { error: "rate_limit_exceeded", error_description: "Too many authorization attempts" }, { "Retry-After": String(rl.retryAfterSec) });
+      }
       const body = await readBody(req).catch(() => null);
       if (!body) return send(res, 400, { error: "invalid_request" });
       let account;
@@ -479,17 +531,17 @@ async function handleRequest(req, res) {
       const codeChallengeMethod = String(body.code_challenge_method || "S256").trim();
       const ttlSeconds = Number(body.ttl_seconds || 86400);
       if (responseType !== "code") {
-        return send(res, 400, { error: "unsupported_response_type", error_description: "Faqat response_type=code qo'llab-quvvatlanadi" });
+        return send(res, 400, { error: "unsupported_response_type", error_description: "Only response_type=code is supported" });
       }
       if (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
-        return send(res, 400, { error: "invalid_request", error_description: "PKCE S256 majburiy" });
+        return send(res, 400, { error: "invalid_request", error_description: "PKCE S256 is required" });
       }
       if (!ALLOWED_TTLS.has(ttlSeconds)) {
-        return send(res, 400, { error: "invalid_request", error_description: "Noto'g'ri TTL" });
+        return send(res, 400, { error: "invalid_request", error_description: "Invalid token TTL" });
       }
       const client = await getOAuthClient(clientId);
       if (!client || !isValidRedirectUri(redirectUri) || (!client.unregisteredPublic && !matchesHubRedirectUri(client.redirectUris, redirectUri))) {
-        return send(res, 400, { error: "invalid_client", error_description: "Client yoki redirect_uri noto'g'ri" });
+        return send(res, 400, { error: "invalid_client", error_description: "Invalid client or redirect_uri" });
       }
       const scopes = sanitizeScopes(body.scope);
       const code = await createOAuthCode({
@@ -499,6 +551,11 @@ async function handleRequest(req, res) {
         codeChallenge,
         scopes,
         ttlSeconds,
+      });
+      await appendAuditLog(account.accountId, {
+        type: "oauth_authorized",
+        clientName: client.clientName || clientId,
+        scopes,
       });
       const callbackUrl = new URL(redirectUri);
       callbackUrl.searchParams.set("code", code);
@@ -521,10 +578,10 @@ async function handleRequest(req, res) {
 
       const verifyClientSecret = async (cid) => {
         const client = await getOAuthClient(cid);
-        if (!client) return { ok: false, status: 401, error: "invalid_client", desc: "Noma'lum OAuth client" };
+        if (!client) return { ok: false, status: 401, error: "invalid_client", desc: "Unknown OAuth client" };
         if (client.tokenEndpointAuthMethod === "client_secret_post" || client.tokenEndpointAuthMethod === "client_secret_basic") {
           if (!clientSecret || !client.clientSecretHash || !constantTimeEqualHex(sha256Hex(clientSecret), client.clientSecretHash)) {
-            return { ok: false, status: 401, error: "invalid_client", desc: "client_secret noto'g'ri" };
+            return { ok: false, status: 401, error: "invalid_client", desc: "Invalid client_secret" };
           }
         }
         return { ok: true, client };
@@ -535,7 +592,7 @@ async function handleRequest(req, res) {
         const redirectUri = String(body.redirect_uri || "").trim();
         const codeVerifier = String(body.code_verifier || "").trim();
         if (!code || !redirectUri || !clientId || !codeVerifier) {
-          return send(res, 400, { error: "invalid_request", error_description: "Majburiy parametrlar yetishmayapti" }, noStore);
+          return send(res, 400, { error: "invalid_request", error_description: "Missing required parameters" }, noStore);
         }
         const clientCheck = await verifyClientSecret(clientId);
         if (!clientCheck.ok) {
@@ -543,13 +600,13 @@ async function handleRequest(req, res) {
         }
         const codeRec = await consumeOAuthCode(code);
         if (!codeRec) {
-          return send(res, 400, { error: "invalid_grant", error_description: "Code eskirgan yoki ishlatilgan" }, noStore);
+          return send(res, 400, { error: "invalid_grant", error_description: "Authorization code expired or already used" }, noStore);
         }
         if (codeRec.clientId !== clientId || codeRec.redirectUri !== redirectUri) {
-          return send(res, 400, { error: "invalid_grant", error_description: "client_id yoki redirect_uri mos kelmadi" }, noStore);
+          return send(res, 400, { error: "invalid_grant", error_description: "client_id or redirect_uri mismatch" }, noStore);
         }
         if (!verifyPkceS256(codeVerifier, codeRec.codeChallenge)) {
-          return send(res, 400, { error: "invalid_grant", error_description: "PKCE code_verifier noto'g'ri" }, noStore);
+          return send(res, 400, { error: "invalid_grant", error_description: "Invalid PKCE code_verifier" }, noStore);
         }
         const tokens = await issueOAuthTokens({
           clientId,
@@ -562,7 +619,7 @@ async function handleRequest(req, res) {
       if (grantType === "refresh_token") {
         const refreshToken = String(body.refresh_token || "").trim();
         if (!refreshToken) {
-          return send(res, 400, { error: "invalid_request", error_description: "refresh_token kerak" }, noStore);
+          return send(res, 400, { error: "invalid_request", error_description: "refresh_token is required" }, noStore);
         }
         if (clientId) {
           const clientCheck = await verifyClientSecret(clientId);
@@ -572,7 +629,7 @@ async function handleRequest(req, res) {
         }
         const tokens = await refreshOAuthTokens(refreshToken, clientId || null);
         if (!tokens) {
-          return send(res, 400, { error: "invalid_grant", error_description: "refresh_token yaroqsiz yoki bekor qilingan" }, noStore);
+          return send(res, 400, { error: "invalid_grant", error_description: "Invalid or revoked refresh_token" }, noStore);
         }
         return send(res, 200, tokens, noStore);
       }
@@ -592,11 +649,11 @@ async function handleRequest(req, res) {
       const stateRec = await consumeOutboundOAuthState(state);
       if (!stateRec) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-        return res.end("<h1>OAuth state yaroqsiz yoki muddati tugagan</h1>");
+        return res.end("<!doctype html><html><body style='background:#000;color:#fff;font-family:sans-serif;padding:40px;text-align:center'><h2>OAuth State Expired or Invalid</h2><p>Please close this window and try connecting again from MCP Hub.</p></body></html>");
       }
       if (errParam || !code) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-        return res.end(`<h1>OAuth rad etildi: ${errParam || "code yo'q"}</h1>`);
+        return res.end(`<!doctype html><html><body style='background:#000;color:#fff;font-family:sans-serif;padding:40px;text-align:center'><h2>OAuth Authorization Denied</h2><p>${escapeHtmlBasic(errParam || "No authorization code returned")}</p></body></html>`);
       }
       let tokenRes;
       try {
@@ -609,7 +666,7 @@ async function handleRequest(req, res) {
         });
       } catch (err) {
         res.writeHead(502, { "Content-Type": "text/html; charset=utf-8" });
-        return res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>OAuth ulanishda xatolik</h2><p>${String(err.message || "Token olishda xato").replaceAll("<", "&lt;")}</p></body></html>`);
+        return res.end(`<!doctype html><html><body style="background:#000;color:#fff;font-family:sans-serif;padding:40px;text-align:center"><h2>OAuth Token Exchange Failed</h2><p>${escapeHtmlBasic(err.message || "Token exchange error")}</p></body></html>`);
       }
       const ttl = Number(tokenRes.expires_in) || 3600;
       await updateConnectorOAuth(stateRec.accountId, stateRec.connectorId, {
@@ -624,13 +681,21 @@ async function handleRequest(req, res) {
         expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
         scope: tokenRes.scope || "mcp",
       });
+      await appendAuditLog(stateRec.accountId, {
+        type: "connector_oauth_connected",
+        connectorId: stateRec.connectorId,
+      });
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      return res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>OAuth muvaffaqiyatli ulandi!</h2><p>Bu oynani yopib MCP Hub dashboardiga qaytishingiz mumkin.</p><script>if(window.opener){window.opener.postMessage({type:"mcp-hub-oauth-connected",connectorId:${JSON.stringify(stateRec.connectorId)}},"*");}setTimeout(()=>window.close(),1200);</script></body></html>`);
+      return res.end(`<!doctype html><html><body style="background:#000;color:#fff;font-family:sans-serif;padding:40px;text-align:center"><h2 style="color:#10b981">OAuth Connected Successfully</h2><p>You can close this window and return to MCP Hub.</p><script>if(window.opener){window.opener.postMessage({type:"mcp-hub-oauth-connected",connectorId:${JSON.stringify(stateRec.connectorId)}},"*");}setTimeout(()=>window.close(),1000);</script></body></html>`);
     }
-    // --- Real OAuth 2.1 tugadi ---
+    // --- End OAuth 2.1 ---
 
-    // Ro'yxatdan o'tish
+    // Register
     if (req.method === "POST" && p === "/api/register") {
+      const rl = checkRateLimit(`register:${ip}`, { limit: 15, windowMs: 60_000 });
+      if (!rl.allowed) {
+        return send(res, 429, { error: "Too many registration attempts. Try again shortly." }, { "Retry-After": String(rl.retryAfterSec) });
+      }
       const body = await readBody(req);
       const account = await createAccount({ username: body.username, password: body.password });
       return send(res, 200, {
@@ -641,8 +706,12 @@ async function handleRequest(req, res) {
       });
     }
 
-    // Kirish
+    // Login
     if (req.method === "POST" && p === "/api/login") {
+      const rl = checkRateLimit(`login:${ip}`, { limit: 20, windowMs: 60_000 });
+      if (!rl.allowed) {
+        return send(res, 429, { error: "Too many login attempts. Try again shortly." }, { "Retry-After": String(rl.retryAfterSec) });
+      }
       const body = await readBody(req);
       const account = await loginAccount({ username: body.username, password: body.password });
       return send(res, 200, {
@@ -651,7 +720,7 @@ async function handleRequest(req, res) {
       });
     }
 
-    // Hisob ma'lumotlari (parol bilan)
+    // Account details
     let m = match(p, "/api/account/:accountId");
     if (m && (req.method === "GET" || req.method === "POST")) {
       const body = await readBody(req);
@@ -660,37 +729,93 @@ async function handleRequest(req, res) {
       return send(res, 200, publicAccount(account));
     }
 
-    // Connector qo'shish
+    // Export / Import account configuration (portable JSON backup)
+    m = match(p, "/api/account/:accountId/export");
+    if (m && (req.method === "GET" || req.method === "POST")) {
+      const body = await readBody(req).catch(() => ({}));
+      const pass = passwordFrom(req) || body?._password || body?.password;
+      const account = await requireAdmin(m.accountId, pass);
+      const exportPayload = {
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        connectors: (account.connectors || []).map((c) => ({
+          name: c.name,
+          prefix: c.prefix,
+          url: c.url,
+          authType: c.authType || "none",
+          authHeader: c.authHeader || "",
+          enabled: c.enabled !== false,
+          toolOverrides: c.toolOverrides || {},
+        })),
+      };
+      return send(res, 200, exportPayload);
+    }
+
+    m = match(p, "/api/account/:accountId/import");
+    if (m && req.method === "POST") {
+      const body = await readBody(req);
+      const pass = passwordFrom(req) || body?._password || body?.password;
+      const account = await requireAdmin(m.accountId, pass);
+      const incoming = Array.isArray(body?.connectors) ? body.connectors : [];
+      if (!incoming.length) throw httpError(400, "No connectors found in import payload");
+      let imported = 0;
+      for (const rawConn of incoming.slice(0, 50)) {
+        const connector = await normalizeConnector(rawConn);
+        if (account.connectors.some((x) => x.prefix === connector.prefix)) {
+          connector.prefix = `${connector.prefix}_${token(2)}`;
+        }
+        if (rawConn.toolOverrides && typeof rawConn.toolOverrides === "object") {
+          connector.toolOverrides = rawConn.toolOverrides;
+        }
+        account.connectors.push(connector);
+        imported += 1;
+      }
+      await saveAccount(account);
+      await appendAuditLog(account.accountId, { type: "connectors_imported", count: imported });
+      return send(res, 200, { ok: true, imported, account: publicAccount(account) });
+    }
+
+    // Add connector
     m = match(p, "/api/account/:accountId/connectors");
     if (m && req.method === "POST") {
       const body = await readBody(req);
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const { _password: _p1, password: _p2, ...connBody } = body;
-      const connector = normalizeConnector(connBody);
+      const connector = await normalizeConnector(connBody);
       if (account.connectors.some((x) => x.prefix === connector.prefix)) {
         connector.prefix = `${connector.prefix}_${token(2)}`;
       }
       account.connectors.push(connector);
       await saveAccount(account);
+      await appendAuditLog(account.accountId, {
+        type: "connector_added",
+        name: connector.name,
+        prefix: connector.prefix,
+      });
       return send(res, 201, publicConnector(connector));
     }
 
-    // Connector tahrirlash / o'chirish
+    // Edit / delete connector
     m = match(p, "/api/account/:accountId/connectors/:id");
     if (m && req.method === "PUT") {
       const body = await readBody(req);
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const current = account.connectors.find((x) => x.id === m.id);
-      if (!current) return send(res, 404, { error: "Connector topilmadi" });
+      if (!current) return send(res, 404, { error: "Connector not found" });
       const { _password: _p3, password: _p4, ...putBody } = body;
-      const next = normalizeConnector(putBody, current);
+      const next = await normalizeConnector(putBody, current);
       if (account.connectors.some((x) => x.id !== current.id && x.prefix === next.prefix)) {
-        return send(res, 409, { error: "Bu prefix band — boshqa prefix tanlang" });
+        return send(res, 409, { error: "This prefix is already in use — choose another prefix" });
       }
       account.connectors = account.connectors.map((x) => (x.id === current.id ? next : x));
       await saveAccount(account);
+      await appendAuditLog(account.accountId, {
+        type: "connector_updated",
+        name: next.name,
+        prefix: next.prefix,
+      });
       return send(res, 200, publicConnector(next));
     }
 
@@ -698,21 +823,31 @@ async function handleRequest(req, res) {
       const body = await readBody(req);
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
+      const removed = account.connectors.find((x) => x.id === m.id);
       account.connectors = account.connectors.filter((x) => x.id !== m.id);
       await saveAccount(account);
+      if (removed) {
+        await appendAuditLog(account.accountId, {
+          type: "connector_deleted",
+          name: removed.name,
+          prefix: removed.prefix,
+        });
+      }
       return send(res, 200, { ok: true });
     }
 
-    // Connector sinash
+    // Test connector
     m = match(p, "/api/account/:accountId/connectors/:id/test");
     if (m && req.method === "POST") {
       const body = await readBody(req);
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const connector = account.connectors.find((x) => x.id === m.id);
-      if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+      if (!connector) return send(res, 404, { error: "Connector not found" });
       try {
-        const result = await listBackendTools(connector, 20000, { onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth) });
+        const result = await listBackendTools(connector, 20000, {
+          onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth),
+        });
         return send(res, 200, {
           ok: true,
           serverInfo: result.serverInfo,
@@ -724,17 +859,17 @@ async function handleRequest(req, res) {
       }
     }
 
-    // Connector tool'ini test qilish (call)
+    // Test tool invocation (Playground / Inspector)
     m = match(p, "/api/account/:accountId/connectors/:id/tools/call");
     if (m && req.method === "POST") {
       const body = await readBody(req);
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const connector = account.connectors.find((x) => x.id === m.id);
-      if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+      if (!connector) return send(res, 404, { error: "Connector not found" });
 
       const toolKey = String(body?.tool || "").trim();
-      if (!toolKey) return send(res, 400, { error: "tool nomi kerak" });
+      if (!toolKey) return send(res, 400, { error: "Tool name is required" });
       const overrides = toolOverridesOf(connector);
       const ov = overrides[toolKey] || {};
       const backendName = ov.backendName || toolKey;
@@ -747,20 +882,22 @@ async function handleRequest(req, res) {
       }
     }
 
-    // Connector tool'lari: ro'yxat (GET/POST), tahrirlash (PUT), asl holiga qaytarish (DELETE)
+    // Connector tools: list (GET/POST), edit override (PUT), reset override (DELETE)
     m = match(p, "/api/account/:accountId/connectors/:id/tools");
     if (m && (req.method === "POST" || req.method === "GET" || req.method === "PUT" || req.method === "DELETE")) {
       const body = await readBody(req).catch(() => ({}));
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const connector = account.connectors.find((x) => x.id === m.id);
-      if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+      if (!connector) return send(res, 404, { error: "Connector not found" });
 
       if (req.method === "POST" || req.method === "GET") {
         let result = null;
         let warning = null;
         try {
-          result = await listBackendTools(connector, 15000, { onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth) });
+          result = await listBackendTools(connector, 15000, {
+            onTokenUpdate: (cid, nextOAuth) => updateConnectorOAuth(account.accountId, cid, nextOAuth),
+          });
           connector.toolsCache = result.tools;
           await saveAccount(account);
         } catch (err) {
@@ -782,7 +919,6 @@ async function handleRequest(req, res) {
           });
         }
 
-        // Custom toollar (backend ro'yxatida yo'q, lekin overrides da bor)
         for (const [toolName, ov] of Object.entries(overrides)) {
           if (!toolMap.has(toolName) && ov) {
             const mock = {
@@ -811,7 +947,7 @@ async function handleRequest(req, res) {
       }
 
       const toolKey = String(body?.tool || "").trim();
-      if (!toolKey) return send(res, 400, { error: "tool nomi kerak" });
+      if (!toolKey) return send(res, 400, { error: "Tool name is required" });
       const overrides = { ...toolOverridesOf(connector) };
 
       if (req.method === "DELETE") {
@@ -821,13 +957,12 @@ async function handleRequest(req, res) {
         if (clean) overrides[toolKey] = clean;
         else delete overrides[toolKey];
         if (clean?.name) {
-          // Nom to'qnashuvini tekshirish (backend tool'lari + boshqa nomi o'zgargan tool'lar)
           let backendTools = connector.toolsCache || null;
           if (!backendTools) {
             try {
               backendTools = (await listBackendTools(connector, 10000)).tools;
             } catch {
-              /* backend javob bermasa, mavjud cache/overrides orqali tekshiramiz */
+              // fallback to existing overrides
             }
           }
           const probe = { ...connector, toolOverrides: overrides };
@@ -838,7 +973,7 @@ async function handleRequest(req, res) {
                 .filter((o) => o.name && o.enabled !== false)
                 .map((o) => (o.exactName ? o.name : `${connector.prefix}__${o.name}`));
           for (const n of names) {
-            if (seen.has(n)) return send(res, 409, { error: `Bu nom band: ${n}` });
+            if (seen.has(n)) return send(res, 409, { error: `Tool name conflict: ${n}` });
             seen.add(n);
           }
         }
@@ -857,7 +992,7 @@ async function handleRequest(req, res) {
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const connector = account.connectors.find((x) => x.id === m.id);
-      if (!connector) return send(res, 404, { error: "Connector topilmadi" });
+      if (!connector) return send(res, 404, { error: "Connector not found" });
 
       if (connector.authType !== "oauth") {
         connector.authType = "oauth";
@@ -875,7 +1010,7 @@ async function handleRequest(req, res) {
       let clientSecret = sameIssuer ? (connector.oauth?.clientSecret || "") : "";
       if (!clientId) {
         if (!meta.authMeta.registration_endpoint) {
-          return send(res, 400, { error: "Upstream server Dynamic Client Registration (registration_endpoint) qo'llamaydi" });
+          return send(res, 400, { error: "Upstream server does not support Dynamic Client Registration (registration_endpoint missing)" });
         }
         const reg = await registerDynamicClient(meta.authMeta.registration_endpoint, {
           clientName: `MCP Hub (${account.username})`,
@@ -921,7 +1056,7 @@ async function handleRequest(req, res) {
       return send(res, 200, { authorizeUrl: authUrl.toString() });
     }
 
-    // Inbound OAuth tokenlar ro'yxati / bekor qilish
+    // Inbound OAuth tokens list / revoke
     m = match(p, "/api/account/:accountId/oauth-tokens");
     if (m && (req.method === "GET" || req.method === "POST")) {
       const body = await readBody(req).catch(() => ({}));
@@ -937,7 +1072,8 @@ async function handleRequest(req, res) {
       const pass = passwordFrom(req) || body?._password || body?.password;
       const account = await requireAdmin(m.accountId, pass);
       const ok = await revokeOAuthTokenById(account.accountId, m.tokenId);
-      if (!ok) return send(res, 404, { error: "Token topilmadi" });
+      if (!ok) return send(res, 404, { error: "Token not found" });
+      await appendAuditLog(account.accountId, { type: "oauth_token_revoked", tokenId: m.tokenId });
       return send(res, 200, { ok: true });
     }
 
@@ -957,7 +1093,7 @@ async function handleRequest(req, res) {
         return send(
           res,
           401,
-          { error: "unauthorized", error_description: "OAuth 2.1 Bearer token talab qilinadi" },
+          { error: "unauthorized", error_description: "OAuth 2.1 Bearer token required" },
           {
             "WWW-Authenticate": `Bearer ${errPart}resource_metadata="${origin}/.well-known/oauth-protected-resource${metaPath}"`,
           }
@@ -966,9 +1102,9 @@ async function handleRequest(req, res) {
       return handleMcp(req, res, account);
     }
 
-    return send(res, 404, { error: "Topilmadi" });
+    return send(res, 404, { error: "Not found" });
   } catch (err) {
-    return send(res, err.status || 500, { error: err.message || "Server xatosi" });
+    return send(res, err.status || 500, { error: err.message || "Internal server error" });
   }
 }
 

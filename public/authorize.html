@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="uz" style="background:#000000;color:#ffffff">
+<html lang="en" style="background:#000000;color:#ffffff">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#000000" />
   <meta name="color-scheme" content="dark" />
-  <title>MCP Hub — OAuth 2.1 Ruxsat</title>
+  <title>MCP Hub — OAuth 2.1 Authorization</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -35,29 +35,29 @@
   <div class="oauth-shell">
     <div class="oauth-card">
       <div class="oauth-badge">OAUTH 2.1 + PKCE S256</div>
-      <h1>MCP Hub — Ulanish Ruxsati</h1>
-      <div id="clientInfo" class="oauth-meta">Client ma'lumotlari tekshirilmoqda...</div>
+      <h1>MCP Hub — Authorize Access</h1>
+      <div id="clientInfo" class="oauth-meta">Verifying OAuth client metadata...</div>
       <form id="authForm" style="display:none">
         <div class="oauth-field">
           <label for="username">Username</label>
           <input id="username" name="username" required autocomplete="username" placeholder="username" />
         </div>
         <div class="oauth-field">
-          <label for="password">Parol</label>
+          <label for="password">Password</label>
           <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" />
         </div>
         <div class="oauth-field">
-          <label for="ttl">Access Token amal qilish muddati</label>
+          <label for="ttl">Access Token Lifetime</label>
           <select id="ttl" name="ttl_seconds">
-            <option value="3600">1 soat</option>
-            <option value="86400" selected>1 kun (24 soat)</option>
-            <option value="604800">7 kun</option>
-            <option value="2592000">30 kun</option>
+            <option value="3600">1 hour</option>
+            <option value="86400" selected>24 hours (1 day)</option>
+            <option value="604800">7 days</option>
+            <option value="2592000">30 days</option>
           </select>
         </div>
         <div class="oauth-actions">
-          <button type="button" id="denyBtn" class="btn-deny">Rad etish</button>
-          <button type="submit" id="approveBtn" class="btn-approve">Ruxsat berish</button>
+          <button type="button" id="denyBtn" class="btn-deny">Deny</button>
+          <button type="submit" id="approveBtn" class="btn-approve">Approve</button>
         </div>
         <div id="errBox" class="oauth-err"></div>
       </form>
@@ -81,18 +81,18 @@
 
     async function init() {
       if (responseType !== "code" || codeChallengeMethod !== "S256" || !codeChallenge) {
-        fatalBox.textContent = "Noto'g'ri OAuth parametrlari (response_type=code va PKCE S256 majburiy).";
+        fatalBox.textContent = "Invalid OAuth parameters (response_type=code and PKCE S256 are required).";
         clientInfo.style.display = "none";
         return;
       }
       const res = await fetch(`/api/oauth/client?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}`);
       const data = await res.json();
       if (!res.ok || !data.valid) {
-        fatalBox.textContent = data.error_description || data.error || "Client tekshiruvdan o'tmadi.";
+        fatalBox.textContent = data.error_description || data.error || "Client validation failed.";
         clientInfo.style.display = "none";
         return;
       }
-      clientInfo.innerHTML = `<strong style="color:#ffffff">${String(data.client_name || clientId).replace(/</g, "&lt;")}</strong> ilovasi MCP Hub hisobingizga ulanishni so'rayapti <code style="color:#38bdf8;font-family:'JetBrains Mono',monospace">scope: ${String(scope).replace(/</g, "&lt;")}</code>.`;
+      clientInfo.innerHTML = `<strong style="color:#ffffff">${String(data.client_name || clientId).replace(/</g, "&lt;")}</strong> is requesting access to your MCP Hub tools <code style="color:#38bdf8;font-family:'JetBrains Mono',monospace">scope: ${String(scope).replace(/</g, "&lt;")}</code>.`;
       authForm.style.display = "block";
     }
 
@@ -126,7 +126,7 @@
         });
         const data = await res.json();
         if (!res.ok || !data.code) {
-          errBox.textContent = data.error_description || data.error || "Xatolik yuz berdi.";
+          errBox.textContent = data.error_description || data.error || "Authorization failed.";
           btn.disabled = false;
           return;
         }

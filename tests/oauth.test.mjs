@@ -1,3 +1,4 @@
+process.env.HUB_ALLOW_PRIVATE_URLS = "true";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";

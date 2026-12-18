@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="uz" style="background:#000000;color:#ffffff">
+<html lang="en" style="background:#000000;color:#ffffff">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#000000" />
   <meta name="color-scheme" content="dark" />
-  <title>MCP Hub — Industrial Developer Gateway</title>
+  <meta name="description" content="MCP Hub — Multi-tenant OAuth 2.1 + PKCE Model Context Protocol Gateway. Aggregate remote MCP servers into one secure endpoint for Claude, Cursor, VS Code, and ChatGPT." />
+  <title>MCP Hub — Universal OAuth 2.1 MCP Gateway</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
@@ -27,8 +28,15 @@
           </svg>
         </span>
         <span class="brand-name">MCP <span class="brand-accent">HUB</span></span>
+        <span class="brand-tag">GATEWAY v2</span>
       </a>
-      <div id="top-actions" class="top-actions"></div>
+      <div class="topbar-right">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="uz">UZ</button>
+        </div>
+        <div id="top-actions" class="top-actions"></div>
+      </div>
     </div>
   </header>
 
@@ -36,10 +44,10 @@
     <section class="hero" id="hero-section">
       <div class="hero-kicker">
         <span class="pulse-dot"></span>
-        <span>OAUTH 2.1 + PKCE • STREAMABLE HTTP GATEWAY</span>
+        <span id="hero-kicker-text">OAUTH 2.1 + PKCE • STREAMABLE HTTP GATEWAY</span>
       </div>
-      <h1>Ko'p MCP serverlarni <span class="text-accent">bitta xavfsiz URL</span> orqali boshqar.</h1>
-      <p class="hero-sub">Claude Desktop, Cursor, VS Code va ChatGPT uchun yagona public endpoint. Yangi connector qo'shing, tool sxemalarini tahrirlang va jonli JSON-RPC so'rovlarini sinang.</p>
+      <h1 id="hero-title">Unify every MCP server behind <span class="text-accent">one secure URL</span>.</h1>
+      <p class="hero-sub" id="hero-sub">Universal multi-tenant MCP gateway for Claude Desktop, Cursor, VS Code, and ChatGPT. Connect upstream servers from the global directory, customize tool schemas, inspect live JSON-RPC traffic, and encrypt credentials at rest.</p>
     </section>
 
     <section id="auth" class="auth-wrap"></section>

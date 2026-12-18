@@ -1255,3 +1255,147 @@ pre.test-result-box.err {
     bottom: 14px;
   }
 }
+
+/* Global SaaS Enhancements: Language Switcher, Catalog Grid, Audit Log */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  background: #0a0a0a;
+  border: 1px solid #18181b;
+  color: #10b981;
+  letter-spacing: 0.06em;
+}
+
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid #18181b;
+  background: #050505;
+}
+
+.lang-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: #71717a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lang-btn:hover:not(:disabled) {
+  color: #ffffff;
+  background: #0a0a0a;
+}
+
+.lang-btn.active {
+  background: #10b981;
+  color: #000000;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.catalog-card {
+  background: #0a0a0a;
+  border: 1px solid #18181b;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.14s ease;
+}
+
+.catalog-card:hover {
+  border-color: #27272a;
+}
+
+.catalog-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.catalog-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.catalog-card-desc {
+  font-size: 12px;
+  color: #a1a1aa;
+  line-height: 1.45;
+  margin: 4px 0 0;
+}
+
+.catalog-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #18181b;
+}
+
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  background: #0a0a0a;
+  border: 1px solid #18181b;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.audit-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.audit-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #71717a;
+}
+
+.connector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.connector-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 700;
+  color: #ffffff;
+}

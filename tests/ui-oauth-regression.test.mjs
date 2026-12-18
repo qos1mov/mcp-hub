@@ -1,3 +1,4 @@
+process.env.HUB_ALLOW_PRIVATE_URLS = "true";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
@@ -33,7 +34,7 @@ test("UI & OAuth 2.1 Connector Status Regression Suite", async (t) => {
     assert.ok(css.includes("height: 48px"), "Topbar must be 48px");
   });
 
-  await t.test("2. /api/account and /api/login return oauthConnected & oauthClientId for connectors", async () => {
+  await t.test("2. /api/account and /api/login return oauthConnected & oauthClientId without leaking secrets", async () => {
     const regRes = await fetch(`${hubOrigin}/api/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -42,14 +43,13 @@ test("UI & OAuth 2.1 Connector Status Regression Suite", async (t) => {
     assert.equal(regRes.status, 200);
     const acc = await regRes.json();
 
-    // Add connector with authType: "none" (like MRDrive)
     const addRes = await fetch(`${hubOrigin}/api/account/${acc.accountId}/connectors`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer Password123!" },
       body: JSON.stringify({
-        name: "MRDrive",
-        prefix: "mrdrive",
-        url: "https://mrdrive.vercel.app/api/mcp",
+        name: "GitHub MCP",
+        prefix: "github",
+        url: "https://api.githubcopilot.com/mcp/",
         authType: "none",
       }),
     });
@@ -58,12 +58,11 @@ test("UI & OAuth 2.1 Connector Status Regression Suite", async (t) => {
     assert.equal(created.oauthConnected, false);
     assert.equal(created.oauthClientId, null);
 
-    // Simulate connected OAuth tokens in store and verify /api/login + /api/account
     const { updateConnectorOAuth } = await import("../lib/store.mjs");
     await updateConnectorOAuth(acc.accountId, created.id, {
       accessToken: "at_test_123",
       refreshToken: "rt_test_456",
-      clientId: "cid_mrdrive_789",
+      clientId: "cid_github_789",
     });
 
     const loginRes = await fetch(`${hubOrigin}/api/login`, {
@@ -75,7 +74,7 @@ test("UI & OAuth 2.1 Connector Status Regression Suite", async (t) => {
     const loginData = await loginRes.json();
     const conn = loginData.connectors.find((c) => c.id === created.id);
     assert.equal(conn.oauthConnected, true);
-    assert.equal(conn.oauthClientId, "cid_mrdrive_789");
+    assert.equal(conn.oauthClientId, "cid_github_789");
     assert.equal(conn.oauth.accessToken, undefined, "accessToken must never leak to frontend");
 
     const accRes = await fetch(`${hubOrigin}/api/account/${acc.accountId}`, {
@@ -87,15 +86,15 @@ test("UI & OAuth 2.1 Connector Status Regression Suite", async (t) => {
     const accData = await accRes.json();
     const conn2 = accData.connectors.find((c) => c.id === created.id);
     assert.equal(conn2.oauthConnected, true);
-    assert.equal(conn2.oauthClientId, "cid_mrdrive_789");
+    assert.equal(conn2.oauthClientId, "cid_github_789");
   });
 
-  await t.test("3. Frontend app.js renders OAuth Ulash for none/oauth connectors, default oauth presets & ngrok fix", async () => {
+  await t.test("3. Frontend app.js supports Global Directory, i18n, OAuth 2.1 connect & Export/Import", async () => {
     const js = await readFile("public/app.js", "utf8");
     assert.ok(js.includes("OAuth ✓"), "OAuth checkmark badge present");
-    assert.ok(js.includes("OAuth Ulanmagan"), "OAuth unlinked badge present");
-    assert.ok(js.includes("OAuth Ulash"), "OAuth Ulash button present");
-    assert.ok(js.includes("https://cmcomputer.vercel.app/mcp"), "CMComputer Vercel URL present");
-    assert.ok(js.includes("data-fix-ngrok"), "1-click ngrok fix button present");
+    assert.ok(js.includes("Connect OAuth"), "Connect OAuth action present");
+    assert.ok(js.includes("MCP Directory"), "Global MCP Directory tab present");
+    assert.ok(js.includes("/api/catalog"), "Catalog API integration present");
+    assert.ok(js.includes("/export") && js.includes("/import"), "Portable JSON export/import present");
   });
 });
