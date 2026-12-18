@@ -1,5 +1,6 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { token, slugify } from "./lib/ids.mjs";
@@ -361,23 +362,39 @@ async function handleMcp(req, res, account) {
   }
 }
 
-async function staticFile(res, file) {
+const STATIC_CACHE = new Map();
+async function staticFile(req, res, file) {
   const safeName = path.basename(file);
-  for (const baseDir of [PUBLIC_DIR, path.join(process.cwd(), "public")]) {
-    try {
-      const full = path.join(baseDir, safeName);
-      const body = await readFile(full);
-      res.writeHead(200, {
-        "Content-Type": MIME[path.extname(safeName)] || "text/plain; charset=utf-8",
-        "X-Content-Type-Options": "nosniff",
-      });
-      res.end(body);
-      return;
-    } catch {
-      // try next baseDir
+  let entry = STATIC_CACHE.get(safeName);
+  if (!entry) {
+    for (const baseDir of [PUBLIC_DIR, path.join(process.cwd(), "public")]) {
+      try {
+        const full = path.join(baseDir, safeName);
+        const raw = await readFile(full);
+        const gzip = gzipSync(raw, { level: 6 });
+        const mime = MIME[path.extname(safeName)] || "text/plain; charset=utf-8";
+        entry = { raw, gzip, mime };
+        STATIC_CACHE.set(safeName, entry);
+        break;
+      } catch {
+        // try next baseDir
+      }
     }
   }
-  send(res, 404, { error: "Not found" });
+  if (!entry) return send(res, 404, { error: "Not found" });
+
+  const acceptEnc = String(req?.headers?.["accept-encoding"] || "");
+  const useGzip = acceptEnc.includes("gzip") && entry.raw.length > 1024;
+  const payload = useGzip ? entry.gzip : entry.raw;
+  const headers = {
+    "Content-Type": entry.mime,
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": safeName === "catalog-data.js" ? "public, max-age=3600" : "public, max-age=60",
+    "Vary": "Accept-Encoding",
+  };
+  if (useGzip) headers["Content-Encoding"] = "gzip";
+  res.writeHead(200, headers);
+  res.end(payload);
 }
 
 function escapeHtmlBasic(str) {
@@ -408,12 +425,13 @@ async function handleRequest(req, res) {
     const p = url.pathname;
     const ip = clientIp(req);
 
-    if (req.method === "GET" && p === "/") return staticFile(res, "index.html");
-    if (req.method === "GET" && p === "/app.js") return staticFile(res, "app.js");
-    if (req.method === "GET" && p === "/styles.css") return staticFile(res, "styles.css");
+    if (req.method === "GET" && p === "/") return staticFile(req, res, "index.html");
+    if (req.method === "GET" && p === "/catalog-data.js") return staticFile(req, res, "catalog-data.js");
+    if (req.method === "GET" && p === "/app.js") return staticFile(req, res, "app.js");
+    if (req.method === "GET" && p === "/styles.css") return staticFile(req, res, "styles.css");
 
     if (req.method === "GET" && /^\/(favicon|logo|apple-touch-icon)/.test(p)) {
-      return staticFile(res, path.basename(p));
+      return staticFile(req, res, path.basename(p));
     }
 
     if (req.method === "GET" && p === "/api/health") {
@@ -513,7 +531,7 @@ async function handleRequest(req, res) {
     }
 
     if (req.method === "GET" && (p === "/oauth/authorize" || p === "/oauth/authorize/")) {
-      return staticFile(res, "index.html");
+      return staticFile(req, res, "index.html");
     }
 
     if (req.method === "POST" && p === "/api/oauth/authorize-approve") {

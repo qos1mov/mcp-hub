@@ -288,12 +288,13 @@ const state = {
   authTab: "login",
   activeTab: parseHashTab(),
   oauthTokens: [],
+  catalogAll: [],
   catalog: [],
   catalogTotal: 0,
   catalogTotalAll: 0,
-  catalogPage: 1,
-  catalogTotalPages: 1,
+  catalogVisibleLimit: 96,
   catalogCategories: {},
+  catalogLiveExtra: [],
   catalogLoading: false,
   catalogCategory: "all",
   catalogSearch: "",
@@ -828,50 +829,167 @@ function buildSampleArgsFromTool(toolObj) {
   return JSON.stringify(sample, null, 2);
 }
 
-let catalogSearchTimer = null;
-async function fetchCatalog(opts = {}) {
-  const page = opts.page !== undefined ? opts.page : state.catalogPage;
-  const category = opts.category !== undefined ? opts.category : state.catalogCategory;
-  const q = opts.q !== undefined ? opts.q : state.catalogSearch;
-  state.catalogPage = page;
-  state.catalogCategory = category;
-  state.catalogSearch = q;
-  state.catalogLoading = true;
-  if (state.activeTab === "directory" && state.account) renderDash();
-  try {
-    const params = new URLSearchParams();
-    params.set("page", String(page));
-    params.set("limit", "48");
-    if (category && category !== "all") params.set("category", category);
-    if (q && q.trim()) params.set("q", q.trim());
-    const data = await api(`/api/catalog?${params.toString()}`);
-    if (Array.isArray(data?.servers)) {
-      state.catalog = data.servers;
-      state.catalogTotal = Number(data.total ?? data.servers.length);
-      state.catalogTotalAll = Number(data.totalCatalog ?? state.catalogTotal);
-      state.catalogPage = Number(data.page || page);
-      state.catalogTotalPages = Number(data.totalPages || 1);
-      if (data.categories && typeof data.categories === "object") {
-        state.catalogCategories = data.categories;
-      }
-    }
-  } catch (err) {
-    console.warn("Catalog fetch failed:", err);
-  } finally {
-    state.catalogLoading = false;
-    if (state.activeTab === "directory" && state.account) {
-      const activeEl = document.activeElement;
-      const wasSearch = activeEl && activeEl.id === "dir-search";
-      const selPos = wasSearch ? activeEl.selectionStart : null;
-      renderDash();
-      if (wasSearch) {
-        const nextInput = $("dir-search");
-        if (nextInput) {
-          nextInput.focus();
-          if (selPos !== null) nextInput.setSelectionRange(selPos, selPos);
+const SEARCH_SYNONYMS = {
+  ai: ["llm", "agent", "anthropic", "claude", "openai", "gpt", "gemini", "model"],
+  claude: ["anthropic", "mcp", "modelcontextprotocol"],
+  anthropic: ["claude", "mcp", "modelcontextprotocol"],
+  db: ["database", "postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "redis", "sql"],
+  database: ["postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "redis", "sql"],
+  git: ["github", "gitlab", "bitbucket", "repo", "repository"],
+  pay: ["stripe", "paypal", "square", "payment", "billing", "invoice"],
+  payment: ["stripe", "paypal", "square", "billing", "invoice"],
+  cloud: ["aws", "azure", "gcp", "cloudflare", "vercel", "docker", "kubernetes"],
+  docs: ["documentation", "context7", "deepwiki", "wiki", "notion"],
+  search: ["web", "fetch", "scrape", "crawl", "exa", "tavily", "firecrawl", "browser"],
+};
+
+function hydrateLocalCatalogBundle() {
+  if (state.catalogAll.length) return;
+  const bundle = window.__MCP_CATALOG_BUNDLE__;
+  if (!bundle || !Array.isArray(bundle.rows)) return;
+  state.catalogAll = bundle.rows.map((r, idx) => ({
+    id: r[0],
+    registryName: r[1],
+    name: r[2],
+    prefix: r[3],
+    category: r[4],
+    url: r[5],
+    authType: r[6],
+    authHeader: r[7],
+    description: r[8],
+    docsUrl: r[9],
+    logoUrl: r[10],
+    official: Boolean(r[11]),
+    rank: idx,
+    _hay: `${r[2]} ${r[1]} ${r[3]} ${r[4]} ${r[8]} ${r[5]}`.toLowerCase(),
+    _nameLow: String(r[2] || "").toLowerCase(),
+    _prefixLow: String(r[3] || "").toLowerCase(),
+  }));
+  state.catalogTotalAll = state.catalogAll.length;
+  if (bundle.categories && typeof bundle.categories === "object") {
+    state.catalogCategories = bundle.categories;
+  }
+  applyLocalCatalogFilter();
+}
+
+function smartFilterAndRank(list, rawQuery, category) {
+  let base = category && category !== "all" ? list.filter((s) => s.category === category) : list;
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q) return base;
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const expandedGroups = tokens.map((tok) => {
+    const syns = SEARCH_SYNONYMS[tok] || [];
+    return [tok, ...syns];
+  });
+
+  const scored = [];
+  for (let i = 0; i < base.length; i++) {
+    const s = base[i];
+    let matchesAllGroups = true;
+    let directHits = 0;
+    for (let g = 0; g < expandedGroups.length; g++) {
+      const group = expandedGroups[g];
+      let groupMatched = false;
+      for (let k = 0; k < group.length; k++) {
+        if (s._hay.includes(group[k])) {
+          groupMatched = true;
+          if (k === 0) directHits++;
+          break;
         }
       }
+      if (!groupMatched) {
+        matchesAllGroups = false;
+        break;
+      }
     }
+    if (!matchesAllGroups) continue;
+
+    let score = directHits * 300 - s.rank * 0.01;
+    if (s._nameLow === q || s._prefixLow === q) score += 5000;
+    else if (s._nameLow.startsWith(q) || s._prefixLow.startsWith(q)) score += 2500;
+    else if (s._nameLow.includes(q)) score += 1200;
+    if (s.official) score += 800;
+    scored.push({ s, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((x) => x.s);
+}
+
+function applyLocalCatalogFilter() {
+  hydrateLocalCatalogBundle();
+  const combined = state.catalogLiveExtra.length
+    ? [...state.catalogAll, ...state.catalogLiveExtra]
+    : state.catalogAll;
+  const filtered = smartFilterAndRank(combined, state.catalogSearch, state.catalogCategory);
+  state.catalog = filtered;
+  state.catalogTotal = filtered.length;
+  state.catalogTotalAll = combined.length;
+}
+
+let catalogLiveTimer = null;
+async function fetchCatalog(opts = {}) {
+  if (opts.category !== undefined) state.catalogCategory = opts.category;
+  if (opts.q !== undefined) state.catalogSearch = opts.q;
+  if (opts.resetLimit !== false) state.catalogVisibleLimit = 96;
+
+  applyLocalCatalogFilter();
+
+  // If bundle wasn't present in window for any reason, fallback to /api/catalog
+  if (!state.catalogAll.length) {
+    state.catalogLoading = true;
+    try {
+      const data = await api("/api/catalog?limit=200");
+      if (Array.isArray(data?.servers)) {
+        state.catalogAll = data.servers.map((s, idx) => ({
+          ...s,
+          rank: idx,
+          _hay: `${s.name} ${s.registryName || ""} ${s.prefix} ${s.category} ${s.description} ${s.url}`.toLowerCase(),
+          _nameLow: String(s.name || "").toLowerCase(),
+          _prefixLow: String(s.prefix || "").toLowerCase(),
+        }));
+        if (data.categories) state.catalogCategories = data.categories;
+        applyLocalCatalogFilter();
+      }
+    } catch (err) {
+      console.warn("Catalog fallback fetch failed:", err);
+    } finally {
+      state.catalogLoading = false;
+    }
+  }
+
+  // Also query live upstream MCP Registry in background when user types a specific search with few local hits
+  const q = state.catalogSearch.trim();
+  if (q.length >= 2 && state.catalog.length < 15) {
+    clearTimeout(catalogLiveTimer);
+    catalogLiveTimer = setTimeout(async () => {
+      try {
+        const data = await api(`/api/catalog?q=${encodeURIComponent(q)}&limit=50`);
+        if (Array.isArray(data?.servers) && data.servers.length) {
+          const existingUrls = new Set(state.catalogAll.map((x) => String(x.url || "").toLowerCase()));
+          const existingExtra = new Set(state.catalogLiveExtra.map((x) => String(x.url || "").toLowerCase()));
+          let added = 0;
+          for (const s of data.servers) {
+            const u = String(s.url || "").toLowerCase();
+            if (!u || existingUrls.has(u) || existingExtra.has(u)) continue;
+            existingExtra.add(u);
+            state.catalogLiveExtra.push({
+              ...s,
+              rank: state.catalogAll.length + state.catalogLiveExtra.length,
+              _hay: `${s.name} ${s.registryName || ""} ${s.prefix} ${s.category} ${s.description} ${s.url}`.toLowerCase(),
+              _nameLow: String(s.name || "").toLowerCase(),
+              _prefixLow: String(s.prefix || "").toLowerCase(),
+            });
+            added++;
+          }
+          if (added > 0) {
+            applyLocalCatalogFilter();
+            if (state.activeTab === "directory" && state.account) renderDirectoryGridOnly();
+          }
+        }
+      } catch {}
+    }, 180);
   }
 }
 
@@ -1348,25 +1466,98 @@ function renderServerLogo(item) {
   if (!logoUrl) {
     return `<span class="server-logo-box">${fallbackSvg}</span>`;
   }
-  return `<span class="server-logo-box"><img src="${escapeHtml(logoUrl)}" alt="" loading="lazy" onerror="this.style.display='none';this.parentElement.innerHTML='${fallbackSvg.replace(/'/g, "&#39;")}'" /></span>`;
+  return `<span class="server-logo-box"><img src="${escapeHtml(logoUrl)}" alt="" loading="lazy" data-fallback-logo="1" /></span>`;
+}
+
+function attachLogoFallbacks(root = document) {
+  root.querySelectorAll("img[data-fallback-logo]").forEach((img) => {
+    if (img.dataset.boundFallback) return;
+    img.dataset.boundFallback = "1";
+    img.addEventListener("error", () => {
+      const box = img.parentElement;
+      if (box) box.innerHTML = icon("mcpLogo");
+    });
+  });
+}
+
+function renderDirectoryCardsHtml(items, connectedPrefixes) {
+  if (!items.length) {
+    return `<div class="empty-state">${state.catalogLoading ? "Loading MCP servers..." : "No matching MCP servers found. Try another keyword or add any custom MCP URL."}</div>`;
+  }
+  return items.map((item) => {
+    const alreadyAdded = connectedPrefixes.has(item.prefix);
+    return `
+      <div class="catalog-card">
+        <div>
+          <div class="catalog-card-head">
+            <div class="catalog-title-group">
+              ${renderServerLogo(item)}
+              <div style="min-width:0;flex:1">
+                <div class="catalog-card-title">${escapeHtml(item.name)}</div>
+                ${item.registryName ? `<div class="registry-id-tag" title="${escapeHtml(item.registryName)}">${escapeHtml(item.registryName)}</div>` : ""}
+              </div>
+            </div>
+            <span class="badge cyan catalog-cat-badge" title="${escapeHtml(item.category)}">${escapeHtml(item.category)}</span>
+          </div>
+          <div class="catalog-meta-row">
+            ${item.official ? `<span class="official-pill">✓ Official</span>` : `<span class="official-pill" style="color:#38bdf8;border-color:rgba(56,189,248,0.35);background:rgba(56,189,248,0.08)">Registry</span>`}
+            <span class="prefix-tag">${escapeHtml(item.prefix)}__*</span>
+            ${alreadyAdded ? `<span class="badge on">Added</span>` : ""}
+          </div>
+          <p class="catalog-card-desc">${escapeHtml(item.description)}</p>
+        </div>
+        <div class="catalog-card-foot">
+          <span class="hint" style="margin:0;font-size:11px">${escapeHtml(String(item.authType || "oauth").toUpperCase())}</span>
+          <div style="display:flex;gap:6px">
+            ${item.docsUrl ? `<a class="secondary small" href="${escapeHtml(item.docsUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;height:28px;padding:0 9px;border:1px solid #18181b;color:#a1a1aa;text-decoration:none;font-size:12px">${escapeHtml(t("docsLink"))}</a>` : ""}
+            <button type="button" class="primary small" data-dir-use="${escapeHtml(item.id)}">${icon("plus")} ${escapeHtml(t("useTemplate"))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderDirectoryGridOnly() {
+  const grid = $("dir-catalog-grid");
+  const statusEl = $("dir-status-bar");
+  if (!grid) return;
+  const connectors = state.account?.connectors || [];
+  const connectedPrefixes = new Set(connectors.map((c) => c.prefix));
+  const visibleItems = state.catalog.slice(0, state.catalogVisibleLimit);
+  grid.innerHTML = renderDirectoryCardsHtml(visibleItems, connectedPrefixes);
+  attachLogoFallbacks(grid);
+  bindDirectoryCardButtons();
+  if (statusEl) {
+    statusEl.innerHTML = `
+      <div class="pagination-info">
+        Showing <strong>${visibleItems.length.toLocaleString()}</strong> of <strong>${state.catalog.length.toLocaleString()}</strong> matching servers (Sorted by global popularity)
+      </div>
+      ${visibleItems.length < state.catalog.length ? `<button type="button" class="secondary small" id="dir-show-more">Load More (+${Math.min(150, state.catalog.length - visibleItems.length)})</button>` : ""}
+    `;
+    $("dir-show-more")?.addEventListener("click", () => {
+      state.catalogVisibleLimit += 150;
+      renderDirectoryGridOnly();
+    });
+  }
 }
 
 function renderDirectoryTab(connectors) {
-  const catalog = state.catalog || [];
+  hydrateLocalCatalogBundle();
   const catCounts = state.catalogCategories || {};
   const catKeys = Object.keys(catCounts).length
     ? Object.keys(catCounts)
-    : ["all", ...Array.from(new Set(catalog.map((s) => s.category).filter(Boolean)))];
+    : ["all", ...Array.from(new Set(state.catalogAll.map((s) => s.category).filter(Boolean)))];
   const connectedPrefixes = new Set(connectors.map((c) => c.prefix));
-  const totalAll = state.catalogTotalAll || catalog.length;
-  const totalFiltered = state.catalogTotal || catalog.length;
+  const totalAll = state.catalogTotalAll || state.catalogAll.length;
+  const visibleItems = state.catalog.slice(0, state.catalogVisibleLimit);
 
   return `
     <div class="card">
       <div class="card-header">
         <div>
-          <div class="card-title">${icon("mcpLogo")} ${escapeHtml(t("directoryTitle"))} <span class="badge on" style="margin-left:6px">${totalAll.toLocaleString()}+ LIVE REGISTRY</span></div>
-          <p class="hint" style="margin-top:4px">${escapeHtml(t("directorySub"))} Includes official Anthropic, Claude, GitHub, Stripe, Notion, Linear, Cloudflare & live MCP Registry servers.</p>
+          <div class="card-title">${icon("mcpLogo")} ${escapeHtml(t("directoryTitle"))} <span class="badge on" style="margin-left:6px">${totalAll.toLocaleString()}+ INSTANT REGISTRY</span></div>
+          <p class="hint" style="margin-top:4px">Ranked by global popularity — Anthropic, Claude, GitHub, Linear, Notion, Stripe, Cloudflare, Supabase & all ${totalAll.toLocaleString()}+ MCP servers ready in 0ms.</p>
         </div>
       </div>
 
@@ -1384,94 +1575,37 @@ function renderDirectoryTab(connectors) {
         </div>
         <div class="search-box">
           ${icon("search")}
-          <input id="dir-search" placeholder="Search ${totalAll.toLocaleString()}+ MCP servers (Anthropic, Claude, GitHub, Postgres...)" value="${escapeHtml(state.catalogSearch)}" />
+          <input id="dir-search" placeholder="Instant smart search across ${totalAll.toLocaleString()}+ MCPs (e.g. Claude, DB, GitHub, Stripe, AI)..." value="${escapeHtml(state.catalogSearch)}" />
         </div>
       </div>
 
-      <div class="catalog-grid">
-        ${catalog.length
-          ? catalog.map((item) => {
-              const alreadyAdded = connectedPrefixes.has(item.prefix);
-              return `
-                <div class="catalog-card">
-                  <div>
-                    <div class="catalog-card-head">
-                      <div class="catalog-title-group">
-                        ${renderServerLogo(item)}
-                        <div style="min-width:0">
-                          <div class="catalog-card-title">${escapeHtml(item.name)}</div>
-                          ${item.registryName ? `<div class="registry-id-tag" title="${escapeHtml(item.registryName)}">${escapeHtml(item.registryName)}</div>` : ""}
-                        </div>
-                      </div>
-                      <span class="badge cyan catalog-cat-badge" title="${escapeHtml(item.category)}">${escapeHtml(item.category)}</span>
-                    </div>
-                    <div class="catalog-meta-row">
-                      ${item.official ? `<span class="official-pill">✓ Official</span>` : `<span class="official-pill" style="color:#38bdf8;border-color:rgba(56,189,248,0.35);background:rgba(56,189,248,0.08)">Registry</span>`}
-                      <span class="prefix-tag">${escapeHtml(item.prefix)}__*</span>
-                      ${alreadyAdded ? `<span class="badge on">Added</span>` : ""}
-                    </div>
-                    <p class="catalog-card-desc">${escapeHtml(item.description)}</p>
-                  </div>
-                  <div class="catalog-card-foot">
-                    <span class="hint" style="margin:0;font-size:11px">${escapeHtml(String(item.authType || "oauth").toUpperCase())}</span>
-                    <div style="display:flex;gap:6px">
-                      ${item.docsUrl ? `<a class="secondary small" href="${escapeHtml(item.docsUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;height:28px;padding:0 9px;border:1px solid #18181b;color:#a1a1aa;text-decoration:none;font-size:12px">${escapeHtml(t("docsLink"))}</a>` : ""}
-                      <button type="button" class="primary small" data-dir-use="${escapeHtml(item.id)}">${icon("plus")} ${escapeHtml(t("useTemplate"))}</button>
-                    </div>
-                  </div>
-                </div>
-              `;
-            }).join("")
-          : `<div class="empty-state">${state.catalogLoading ? "Searching official MCP registry..." : "No matching MCP servers found."}</div>`
-        }
+      <div class="catalog-grid" id="dir-catalog-grid">
+        ${renderDirectoryCardsHtml(visibleItems, connectedPrefixes)}
       </div>
 
-      <div class="pagination-bar">
+      <div class="pagination-bar" id="dir-status-bar">
         <div class="pagination-info">
-          Showing <strong>${catalog.length}</strong> of <strong>${totalFiltered.toLocaleString()}</strong> servers • Page <strong>${state.catalogPage}</strong> / <strong>${state.catalogTotalPages}</strong>
+          Showing <strong>${visibleItems.length.toLocaleString()}</strong> of <strong>${state.catalog.length.toLocaleString()}</strong> matching servers (Sorted by global popularity)
         </div>
-        <div class="pagination-controls">
-          <button type="button" class="secondary small" id="dir-prev-page" ${state.catalogPage <= 1 || state.catalogLoading ? "disabled" : ""}>← Prev</button>
-          <button type="button" class="secondary small" id="dir-next-page" ${state.catalogPage >= state.catalogTotalPages || state.catalogLoading ? "disabled" : ""}>Next →</button>
-        </div>
+        ${visibleItems.length < state.catalog.length ? `<button type="button" class="secondary small" id="dir-show-more">Load More (+${Math.min(150, state.catalog.length - visibleItems.length)})</button>` : ""}
       </div>
     </div>
   `;
 }
 
-function bindDirectoryTab() {
-  document.querySelectorAll("[data-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      fetchCatalog({ category: btn.dataset.cat, page: 1 });
-    });
-  });
-
-  const searchInput = $("dir-search");
-  searchInput?.addEventListener("input", () => {
-    const val = searchInput.value;
-    state.catalogSearch = val;
-    clearTimeout(catalogSearchTimer);
-    catalogSearchTimer = setTimeout(() => {
-      fetchCatalog({ q: val, page: 1 });
-    }, 220);
-  });
-
-  $("dir-prev-page")?.addEventListener("click", () => {
-    if (state.catalogPage > 1) fetchCatalog({ page: state.catalogPage - 1 });
-  });
-  $("dir-next-page")?.addEventListener("click", () => {
-    if (state.catalogPage < state.catalogTotalPages) fetchCatalog({ page: state.catalogPage + 1 });
-  });
-
+let dirScrollListenerBound = false;
+function bindDirectoryCardButtons() {
   document.querySelectorAll("[data-dir-use]").forEach((btn) => {
+    if (btn.dataset.boundUse) return;
+    btn.dataset.boundUse = "1";
     btn.addEventListener("click", () => {
-      const item = state.catalog.find((x) => x.id === btn.dataset.dirUse);
+      const item = state.catalog.find((x) => x.id === btn.dataset.dirUse) || state.catalogAll.find((x) => x.id === btn.dataset.dirUse);
       if (!item) return;
       openModal(`Connect ${item.name}`, `
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
           ${renderServerLogo(item)}
           <div>
-            <div style="font-weight:700;color:#fff">${escapeHtml(item.name)}</div>
+            <div style="font-weight:700;color:#fff;font-size:15px">${escapeHtml(item.name)}</div>
             <div style="font-size:11px;color:#71717a;font-family:var(--font-mono)">${escapeHtml(item.registryName || item.url)}</div>
           </div>
         </div>
@@ -1514,6 +1648,7 @@ function bindDirectoryTab() {
           <button type="button" class="primary" id="dir-c-save">${icon("plus")} ${escapeHtml(t("addConnectorBtn"))}</button>
         </div>
       `);
+      attachLogoFallbacks(document.body);
 
       $("dir-c-auth")?.addEventListener("change", () => {
         const type = $("dir-c-auth").value;
@@ -1544,6 +1679,43 @@ function bindDirectoryTab() {
       });
     });
   });
+}
+
+function bindDirectoryTab() {
+  attachLogoFallbacks($("dir-catalog-grid") || document);
+  bindDirectoryCardButtons();
+
+  document.querySelectorAll("[data-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-cat]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      fetchCatalog({ category: btn.dataset.cat, resetLimit: true });
+      renderDirectoryGridOnly();
+    });
+  });
+
+  const searchInput = $("dir-search");
+  searchInput?.addEventListener("input", () => {
+    fetchCatalog({ q: searchInput.value, resetLimit: true });
+    renderDirectoryGridOnly();
+  });
+
+  $("dir-show-more")?.addEventListener("click", () => {
+    state.catalogVisibleLimit += 150;
+    renderDirectoryGridOnly();
+  });
+
+  if (!dirScrollListenerBound) {
+    dirScrollListenerBound = true;
+    window.addEventListener("scroll", () => {
+      if (state.activeTab !== "directory") return;
+      if (state.catalogVisibleLimit >= state.catalog.length) return;
+      if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 650) {
+        state.catalogVisibleLimit += 120;
+        renderDirectoryGridOnly();
+      }
+    }, { passive: true });
+  }
 }
 
 function renderPlaygroundTab(connectors) {
@@ -2563,6 +2735,7 @@ async function loadAccount() {
 }
 
 (async function boot() {
+  hydrateLocalCatalogBundle();
   applyLangChrome();
   fetchCatalog();
   if (isOAuthRoute()) {

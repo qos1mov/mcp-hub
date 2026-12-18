@@ -1412,24 +1412,29 @@ pre.test-result-box.err {
 }
 
 .server-logo-box {
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
-  background: #050505;
-  border: 1px solid #18181b;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  background: #09090b;
+  border: 1px solid #27272a;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   color: #10b981;
-  margin-top: 1px;
+  padding: 5px;
 }
 
 .server-logo-box img {
-  width: 20px;
-  height: 20px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   display: block;
+}
+
+.server-logo-box svg {
+  width: 24px;
+  height: 24px;
 }
 
 .catalog-meta-row {
