@@ -830,41 +830,83 @@ function buildSampleArgsFromTool(toolObj) {
 }
 
 const SEARCH_SYNONYMS = {
-  ai: ["llm", "agent", "anthropic", "claude", "openai", "gpt", "gemini", "model"],
-  claude: ["anthropic", "mcp", "modelcontextprotocol"],
+  ai: ["llm", "agent", "anthropic", "claude", "openai", "gpt", "gemini", "model", "inference", "rag"],
+  claude: ["anthropic", "mcp", "modelcontextprotocol", "sonnet", "opus"],
   anthropic: ["claude", "mcp", "modelcontextprotocol"],
-  db: ["database", "postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "redis", "sql"],
-  database: ["postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "redis", "sql"],
-  git: ["github", "gitlab", "bitbucket", "repo", "repository"],
-  pay: ["stripe", "paypal", "square", "payment", "billing", "invoice"],
-  payment: ["stripe", "paypal", "square", "billing", "invoice"],
-  cloud: ["aws", "azure", "gcp", "cloudflare", "vercel", "docker", "kubernetes"],
-  docs: ["documentation", "context7", "deepwiki", "wiki", "notion"],
-  search: ["web", "fetch", "scrape", "crawl", "exa", "tavily", "firecrawl", "browser"],
+  openai: ["chatgpt", "gpt", "whisper", "dalle", "llm"],
+  chatgpt: ["openai", "gpt", "llm"],
+  db: ["database", "postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "mongodb", "redis", "sql", "prisma", "turso", "bigquery", "snowflake"],
+  database: ["postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "mongo", "mongodb", "redis", "sql", "prisma"],
+  sql: ["postgres", "postgresql", "mysql", "sqlite", "supabase", "neon", "database", "query"],
+  git: ["github", "gitlab", "bitbucket", "repo", "repository", "pr", "pull"],
+  github: ["git", "repo", "repository", "actions", "copilot"],
+  pay: ["stripe", "paypal", "square", "payment", "billing", "invoice", "checkout", "shopify"],
+  payment: ["stripe", "paypal", "square", "billing", "invoice", "checkout", "shopify"],
+  cloud: ["aws", "azure", "gcp", "cloudflare", "vercel", "netlify", "docker", "kubernetes", "k8s", "terraform"],
+  docs: ["documentation", "context7", "deepwiki", "wiki", "notion", "confluence"],
+  search: ["web", "fetch", "scrape", "crawl", "exa", "tavily", "firecrawl", "browser", "playwright", "puppeteer"],
+  browser: ["playwright", "puppeteer", "scrape", "crawl", "web"],
+  mail: ["email", "gmail", "resend", "sendgrid", "smtp", "inbox"],
+  email: ["gmail", "mail", "resend", "sendgrid", "smtp", "inbox"],
+  chat: ["slack", "discord", "telegram", "intercom", "zendesk", "whatsapp", "twilio"],
+  design: ["figma", "ui", "ux", "canva", "sketch"],
+  task: ["linear", "jira", "asana", "trello", "notion", "clickup", "todo"],
+  monitor: ["sentry", "datadog", "grafana", "prometheus", "logs", "observability"],
+  security: ["auth", "oauth", "vault", "secret", "sentry", "firewall", "compliance"],
 };
+
+function editDistanceBounded(a, b, maxDist = 2) {
+  const al = a.length;
+  const bl = b.length;
+  if (Math.abs(al - bl) > maxDist) return maxDist + 1;
+  const prev = new Array(bl + 1);
+  const curr = new Array(bl + 1);
+  for (let j = 0; j <= bl; j++) prev[j] = j;
+  for (let i = 1; i <= al; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= bl; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= bl; j++) prev[j] = curr[j];
+  }
+  return prev[bl];
+}
 
 function hydrateLocalCatalogBundle() {
   if (state.catalogAll.length) return;
   const bundle = window.__MCP_CATALOG_BUNDLE__;
   if (!bundle || !Array.isArray(bundle.rows)) return;
-  state.catalogAll = bundle.rows.map((r, idx) => ({
-    id: r[0],
-    registryName: r[1],
-    name: r[2],
-    prefix: r[3],
-    category: r[4],
-    url: r[5],
-    authType: r[6],
-    authHeader: r[7],
-    description: r[8],
-    docsUrl: r[9],
-    logoUrl: r[10],
-    official: Boolean(r[11]),
-    rank: idx,
-    _hay: `${r[2]} ${r[1]} ${r[3]} ${r[4]} ${r[8]} ${r[5]}`.toLowerCase(),
-    _nameLow: String(r[2] || "").toLowerCase(),
-    _prefixLow: String(r[3] || "").toLowerCase(),
-  }));
+  state.catalogAll = bundle.rows.map((r, idx) => {
+    const nameLow = String(r[2] || "").toLowerCase();
+    const prefixLow = String(r[3] || "").toLowerCase();
+    const hay = `${r[2]} ${r[1]} ${r[3]} ${r[4]} ${r[8]} ${r[5]}`.toLowerCase();
+    const words = `${nameLow} ${prefixLow}`.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+    return {
+      id: r[0],
+      registryName: r[1],
+      name: r[2],
+      prefix: r[3],
+      category: r[4],
+      url: r[5],
+      authType: r[6],
+      authHeader: r[7],
+      description: r[8],
+      docsUrl: r[9],
+      logoUrl: r[10],
+      official: Boolean(r[11]),
+      rank: idx,
+      _hay: hay,
+      _nameLow: nameLow,
+      _prefixLow: prefixLow,
+      _words: words,
+    };
+  });
   state.catalogTotalAll = state.catalogAll.length;
   if (bundle.categories && typeof bundle.categories === "object") {
     state.catalogCategories = bundle.categories;
@@ -888,9 +930,13 @@ function smartFilterAndRank(list, rawQuery, category) {
     const s = base[i];
     let matchesAllGroups = true;
     let directHits = 0;
+    let fuzzyBonus = 0;
+
     for (let g = 0; g < expandedGroups.length; g++) {
       const group = expandedGroups[g];
+      const primaryTok = group[0];
       let groupMatched = false;
+
       for (let k = 0; k < group.length; k++) {
         if (s._hay.includes(group[k])) {
           groupMatched = true;
@@ -898,6 +944,20 @@ function smartFilterAndRank(list, rawQuery, category) {
           break;
         }
       }
+
+      // Adaptive typo tolerance (e.g. "githb" -> "github", "anthrpic" -> "anthropic", "stipe" -> "stripe")
+      if (!groupMatched && primaryTok.length >= 4 && Array.isArray(s._words)) {
+        const maxErr = primaryTok.length >= 7 ? 2 : 1;
+        for (let w = 0; w < s._words.length; w++) {
+          const dist = editDistanceBounded(primaryTok, s._words[w], maxErr);
+          if (dist <= maxErr) {
+            groupMatched = true;
+            fuzzyBonus += (maxErr - dist + 1) * 140;
+            break;
+          }
+        }
+      }
+
       if (!groupMatched) {
         matchesAllGroups = false;
         break;
@@ -905,11 +965,11 @@ function smartFilterAndRank(list, rawQuery, category) {
     }
     if (!matchesAllGroups) continue;
 
-    let score = directHits * 300 - s.rank * 0.01;
-    if (s._nameLow === q || s._prefixLow === q) score += 5000;
-    else if (s._nameLow.startsWith(q) || s._prefixLow.startsWith(q)) score += 2500;
-    else if (s._nameLow.includes(q)) score += 1200;
-    if (s.official) score += 800;
+    let score = directHits * 350 + fuzzyBonus - s.rank * 0.008;
+    if (s._nameLow === q || s._prefixLow === q) score += 6000;
+    else if (s._nameLow.startsWith(q) || s._prefixLow.startsWith(q)) score += 3000;
+    else if (s._nameLow.includes(q)) score += 1500;
+    if (s.official) score += 900;
     scored.push({ s, score });
   }
 
@@ -961,7 +1021,7 @@ async function fetchCatalog(opts = {}) {
 
   // Also query live upstream MCP Registry in background when user types a specific search with few local hits
   const q = state.catalogSearch.trim();
-  if (q.length >= 2 && state.catalog.length < 15) {
+  if (q.length >= 2) {
     clearTimeout(catalogLiveTimer);
     catalogLiveTimer = setTimeout(async () => {
       try {
@@ -1569,6 +1629,10 @@ function renderDirectoryTab(connectors) {
             <button type="button" class="dir-clear-btn" id="dir-clear-search" title="Clear search" style="${state.catalogSearch ? "" : "display:none"}">✕</button>
           </div>
         </div>
+        <div class="dir-quick-chips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:#71717a">
+          <span style="font-family:var(--font-mono)">Popular:</span>
+          <button type="button" class="pill-btn" data-quick-q="Anthropic" style="height:22px;padding:0 8px;font-size:11px">Anthropic</button><button type="button" class="pill-btn" data-quick-q="Claude" style="height:22px;padding:0 8px;font-size:11px">Claude</button><button type="button" class="pill-btn" data-quick-q="GitHub" style="height:22px;padding:0 8px;font-size:11px">GitHub</button><button type="button" class="pill-btn" data-quick-q="Postgres" style="height:22px;padding:0 8px;font-size:11px">Postgres</button><button type="button" class="pill-btn" data-quick-q="Stripe" style="height:22px;padding:0 8px;font-size:11px">Stripe</button><button type="button" class="pill-btn" data-quick-q="Linear" style="height:22px;padding:0 8px;font-size:11px">Linear</button><button type="button" class="pill-btn" data-quick-q="Notion" style="height:22px;padding:0 8px;font-size:11px">Notion</button><button type="button" class="pill-btn" data-quick-q="Cloudflare" style="height:22px;padding:0 8px;font-size:11px">Cloudflare</button><button type="button" class="pill-btn" data-quick-q="Figma" style="height:22px;padding:0 8px;font-size:11px">Figma</button><button type="button" class="pill-btn" data-quick-q="Slack" style="height:22px;padding:0 8px;font-size:11px">Slack</button><button type="button" class="pill-btn" data-quick-q="Browser" style="height:22px;padding:0 8px;font-size:11px">Browser</button><button type="button" class="pill-btn" data-quick-q="AI" style="height:22px;padding:0 8px;font-size:11px">AI</button>
+        </div>
         <div class="dir-pills-scroll">
           ${catKeys.map((cat) => {
             const cnt = catCounts[cat];
@@ -1704,6 +1768,16 @@ function bindDirectoryTab() {
     fetchCatalog({ q: searchInput.value, resetLimit: true });
     renderDirectoryGridOnly();
   });
+  document.querySelectorAll("[data-quick-q]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const qVal = chip.dataset.quickQ || "";
+      if (searchInput) searchInput.value = qVal;
+      if (clearBtn) clearBtn.style.display = qVal ? "" : "none";
+      fetchCatalog({ q: qVal, resetLimit: true });
+      renderDirectoryGridOnly();
+    });
+  });
+
   clearBtn?.addEventListener("click", () => {
     if (searchInput) {
       searchInput.value = "";
