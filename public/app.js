@@ -1561,8 +1561,15 @@ function renderDirectoryTab(connectors) {
         </div>
       </div>
 
-      <div class="toolbar-row">
-        <div class="filter-pills">
+      <div class="dir-sticky-bar">
+        <div class="dir-search-row">
+          <div class="dir-search-box">
+            ${icon("search")}
+            <input id="dir-search" autocomplete="off" spellcheck="false" placeholder="Search ${totalAll.toLocaleString()}+ MCP servers (Anthropic, Claude, GitHub, Postgres, Stripe, AI)..." value="${escapeHtml(state.catalogSearch)}" />
+            <button type="button" class="dir-clear-btn" id="dir-clear-search" title="Clear search" style="${state.catalogSearch ? "" : "display:none"}">✕</button>
+          </div>
+        </div>
+        <div class="dir-pills-scroll">
           ${catKeys.map((cat) => {
             const cnt = catCounts[cat];
             const label = cat === "all" ? t("allCategories") : cat;
@@ -1572,10 +1579,6 @@ function renderDirectoryTab(connectors) {
               </button>
             `;
           }).join("")}
-        </div>
-        <div class="search-box">
-          ${icon("search")}
-          <input id="dir-search" placeholder="Instant smart search across ${totalAll.toLocaleString()}+ MCPs (e.g. Claude, DB, GitHub, Stripe, AI)..." value="${escapeHtml(state.catalogSearch)}" />
         </div>
       </div>
 
@@ -1695,8 +1698,19 @@ function bindDirectoryTab() {
   });
 
   const searchInput = $("dir-search");
+  const clearBtn = $("dir-clear-search");
   searchInput?.addEventListener("input", () => {
+    if (clearBtn) clearBtn.style.display = searchInput.value ? "" : "none";
     fetchCatalog({ q: searchInput.value, resetLimit: true });
+    renderDirectoryGridOnly();
+  });
+  clearBtn?.addEventListener("click", () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    clearBtn.style.display = "none";
+    fetchCatalog({ q: "", resetLimit: true });
     renderDirectoryGridOnly();
   });
 
@@ -2707,14 +2721,36 @@ document.querySelectorAll(".lang-btn").forEach((btn) => {
 
 async function loadAccount() {
   if (!state.accountId) {
+    document.documentElement.classList.remove("has-session");
+    localStorage.removeItem("hub_accountCache");
     renderAuth();
     return;
   }
+
+  // Instant 0ms render from localStorage cache while fresh account data syncs in background
+  if (!state.account && !isOAuthRoute()) {
+    try {
+      const cachedRaw = localStorage.getItem("hub_accountCache");
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed && parsed.accountId === state.accountId) {
+          state.account = parsed;
+          renderDash();
+        }
+      }
+    } catch {}
+  }
+
   try {
-    state.account = await authApi(`/api/account/${state.accountId}`, {
+    const fresh = await authApi(`/api/account/${state.accountId}`, {
       method: "POST",
       body: JSON.stringify({ _password: state.password }),
     });
+    const prevJson = state.account ? JSON.stringify(state.account) : "";
+    state.account = fresh;
+    try {
+      localStorage.setItem("hub_accountCache", JSON.stringify(fresh));
+    } catch {}
     if (state.account.mcpKey) {
       state.mcpKey = state.account.mcpKey;
       localStorage.setItem("hub_mcpKey", state.mcpKey);
@@ -2727,9 +2763,13 @@ async function loadAccount() {
       renderOAuthAuthorize();
       return;
     }
-    renderDash();
+    if (JSON.stringify(fresh) !== prevJson) {
+      renderDash();
+    }
     fetchOAuthTokens();
   } catch {
+    document.documentElement.classList.remove("has-session");
+    localStorage.removeItem("hub_accountCache");
     logout();
   }
 }
